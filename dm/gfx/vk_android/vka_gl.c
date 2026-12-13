@@ -23,10 +23,12 @@
 #include <GLES2/gl2ext.h>
 #include <android/hardware_buffer.h>
 #include <dlfcn.h>
+#include <stdlib.h>
 #include <string.h>
 
 _Static_assert(VKG_RENDERABLE_TYPE == EGL_RENDERABLE_TYPE && VKG_CONFORMANT == EGL_CONFORMANT && VKG_OPENGL_BIT == EGL_OPENGL_BIT && VKG_OPENGL_ES3_BIT == EGL_OPENGL_ES3_BIT && VKG_OPENGL_API == EGL_OPENGL_API &&
-               VKG_OPENGL_ES_API == EGL_OPENGL_ES_API && VKG_CONTEXT_FLAGS == EGL_CONTEXT_FLAGS_KHR && VKG_CONTEXT_PROFILE_MASK == EGL_CONTEXT_OPENGL_PROFILE_MASK &&
+               VKG_OPENGL_ES_API == EGL_OPENGL_ES_API && VKG_CONTEXT_MAJOR_VERSION == EGL_CONTEXT_MAJOR_VERSION && VKG_CONTEXT_MINOR_VERSION == EGL_CONTEXT_MINOR_VERSION &&
+               VKG_CONTEXT_FLAGS == EGL_CONTEXT_FLAGS_KHR && VKG_CONTEXT_PROFILE_MASK == EGL_CONTEXT_OPENGL_PROFILE_MASK &&
                VKG_FORWARD_COMPATIBLE_BIT == EGL_CONTEXT_OPENGL_FORWARD_COMPATIBLE_BIT_KHR && VKG_NONE == EGL_NONE, "vka_glattr.h names EGL's values");
 #define GLOG(...) LOG("[gl] " __VA_ARGS__)
 #define GRED(...) do { static _Atomic int once_; if (!atomic_exchange(&once_, 1)) LOG("[RED] [gl] " __VA_ARGS__); } while (0)
@@ -371,6 +373,25 @@ uint64_t nvn_gl_sync_to_gl(uint64_t fence, uint32_t fenced) {
 }
 static int ns_wait(const nsync_t *s, uint64_t timeout_ns) { return s->fenced == 2 ? mtl_wait_acq(s->fence, timeout_ns) : mtl_wait(s->fence, timeout_ns); }
 
+// Implicit NVN -> GL serialization when a game shares a GL texture with NVN without an explicit SyncCreateGLSync / glWaitSync:
+// on Horizon, GL and NVN share one GPU channel, so an NVN copy from a shared GL texture finishes before the next frame's GL clear/draw
+// writes to that same texture. With an async Vulkan replay worker and a separate GL driver, wait once for the last NVN submission
+// before GL mutates a framebuffer or shared texture.
+static _Atomic uint64_t g_nvn_read_fence;
+void nvn_gl_note_submit(uint64_t fence) {
+    if (atomic_load_explicit(&g_any_share, memory_order_acquire))
+        atomic_store_explicit(&g_nvn_read_fence, fence, memory_order_release);
+}
+static inline void gl_wait_nvn_read(void) {
+    uint64_t f = atomic_load_explicit(&g_nvn_read_fence, memory_order_acquire);
+    if (f && atomic_compare_exchange_strong(&g_nvn_read_fence, &f, 0))
+        mtl_wait(f, 5000000000ull);
+}
+static inline void gl_note_nvn_waited(uint64_t fence) {
+    uint64_t f = atomic_load_explicit(&g_nvn_read_fence, memory_order_acquire);
+    if (f && f <= fence) atomic_compare_exchange_strong(&g_nvn_read_fence, &f, 0);
+}
+
 // ---------- GL ----------
 HOOK(glGetError, GLenum, void) {
     if (g_pend_err) { GLenum e = g_pend_err; g_pend_err = 0; return e; }
@@ -422,12 +443,20 @@ HOOK(glDeleteTextures, void, GLsizei n, const GLuint *names) {
 // The game's syncs are the system's; this layer's own (SyncCreateGLSync) wait for an NVN fence on the CPU
 HOOK(glWaitSync, void, GLsync s, GLbitfield flags, GLuint64 timeout) {
     nsync_t *o = ns_of(s);
-    if (o) { if (!ns_wait(o, 5000000000ull)) GRED("glWaitSync on an NVN fence: not reached in 5 s, GL goes on"); return; }
+    if (o) {
+        if (!ns_wait(o, 5000000000ull)) GRED("glWaitSync on an NVN fence: not reached in 5 s, GL goes on");
+        else if (o->fenced == 1) gl_note_nvn_waited(o->fence);
+        return;
+    }
     REAL(glWaitSync); if (!r_) return; FP_IN; r_(s, flags, timeout); FP_OUT;
 }
 HOOK(glClientWaitSync, GLenum, GLsync s, GLbitfield flags, GLuint64 timeout) {
     nsync_t *o = ns_of(s);
-    if (o) return ns_wait(o, 0) ? GL_ALREADY_SIGNALED : ns_wait(o, timeout) ? GL_CONDITION_SATISFIED : GL_TIMEOUT_EXPIRED;
+    if (o) {
+        GLenum r = ns_wait(o, 0) ? GL_ALREADY_SIGNALED : ns_wait(o, timeout) ? GL_CONDITION_SATISFIED : GL_TIMEOUT_EXPIRED;
+        if (r != GL_TIMEOUT_EXPIRED && o->fenced == 1) gl_note_nvn_waited(o->fence);
+        return r;
+    }
     REAL(glClientWaitSync); if (!r_) return GL_WAIT_FAILED; FP_IN; GLenum r = r_(s, flags, timeout); FP_OUT; return r;
 }
 HOOK(glDeleteSync, void, GLsync s) {
@@ -468,6 +497,106 @@ WIDE_COPYIMAGE(glCopyImageSubDataEXT)
 WIDE_COPYIMAGE(glCopyImageSubDataOES)
 // PEANUTS end
 
+// Desktop GL 4.5 glClipControl -> GL_EXT_clip_control (glClipControlEXT) when the system's OpenGL ES has it
+HOOK(glClipControl, void, GLenum origin, GLenum depth) {
+    static void (*f_)(GLenum, GLenum);
+    if (!f_ && !(f_ = (void (*)(GLenum, GLenum))sym("glClipControl"))) f_ = (void (*)(GLenum, GLenum))sym("glClipControlEXT");
+    if (!f_) { GRED("glClipControl: neither core nor GL_EXT_clip_control is in the system's OpenGL ES"); return; }
+    FP_IN; f_(origin, depth); FP_OUT;
+}
+// Desktop GL 4.5 DSA glTextureSubImage2D -> bind + glTexSubImage2D + restore binding (remapping any texture shared with NVN)
+HOOK(glTextureSubImage2D, void, GLuint tex, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum ty, const void *p) {
+    REAL(glTexSubImage2D); if (!r_) return;
+    gl_wait_nvn_read();
+    pthread_once(&g_fn_once, fn_load);
+    FP_IN;
+    GLint was = 0;
+    if (G.GetIntegerv) G.GetIntegerv(GL_TEXTURE_BINDING_2D, &was);
+    if (G.BindTexture) G.BindTexture(GL_TEXTURE_2D, remap(tex));
+    r_(GL_TEXTURE_2D, level, x, y, w, h, fmt, ty, p);
+    if (G.BindTexture) G.BindTexture(GL_TEXTURE_2D, (GLuint)was);
+    FP_OUT;
+}
+HOOK(glClear, void, GLbitfield m) { REAL(glClear); if (!r_) return; gl_wait_nvn_read(); FP_IN; r_(m); FP_OUT; }
+HOOK(glDrawArrays, void, GLenum m, GLint f, GLsizei n) { REAL(glDrawArrays); if (!r_) return; gl_wait_nvn_read(); FP_IN; r_(m, f, n); FP_OUT; }
+HOOK(glDrawElements, void, GLenum m, GLsizei n, GLenum t, const void *i) { REAL(glDrawElements); if (!r_) return; gl_wait_nvn_read(); FP_IN; r_(m, n, t, i); FP_OUT; }
+HOOK(glTexSubImage2D, void, GLenum t, GLint l, GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum ty, const void *p) {
+    REAL(glTexSubImage2D); if (!r_) return; gl_wait_nvn_read(); FP_IN; r_(t, l, x, y, w, h, f, ty, p); FP_OUT;
+}
+HOOK(glTexImage2D, void, GLenum t, GLint l, GLint ifmt, GLsizei w, GLsizei h, GLint b, GLenum f, GLenum ty, const void *p) {
+    REAL(glTexImage2D); if (!r_) return;
+    gl_wait_nvn_read();
+    pthread_once(&g_fn_once, fn_load);
+    GLint es_ifmt = vkg_tex_ifmt(ifmt, ty);
+    FP_IN; r_(t, l, es_ifmt, w, h, b, f, ty, p);
+    GLenum e = G.GetError ? G.GetError() : 0;
+    FP_OUT;
+    if (e) {
+        GRED("glTexImage2D ifmt %#x (as %#x) fmt %#x ty %#x %dx%d: GL error %#x", ifmt, es_ifmt, f, ty, w, h, e);
+        if (!g_pend_err) g_pend_err = e;
+    }
+}
+HOOK(glLinkProgram, void, GLuint p) {
+    REAL(glLinkProgram); if (!r_) return;
+    FP_IN; r_(p);
+    __typeof__(&glGetProgramiv) gpv = (__typeof__(&glGetProgramiv))sym("glGetProgramiv");
+    __typeof__(&glGetProgramInfoLog) gpil = (__typeof__(&glGetProgramInfoLog))sym("glGetProgramInfoLog");
+    GLint ok = 1;
+    if (gpv) gpv(p, GL_LINK_STATUS, &ok);
+    if (!ok && gpil) {
+        char log[512]; GLsizei llen = 0;
+        gpil(p, (GLsizei)sizeof log - 1, &llen, log);
+        log[llen > 0 && llen < (GLsizei)sizeof log ? llen : 0] = '\0';
+        LOG("[RED] [gl] glLinkProgram(%u) failed: %s", p, log);
+    }
+    FP_OUT;
+}
+// Desktop GLSL #version directives (e.g. #version 450, #version 150 core) -> OpenGL ES 3.20 with highp defaults; ES shaders pass untouched
+HOOK(glShaderSource, void, GLuint s, GLsizei n, const GLchar *const *src, const GLint *len) {
+    REAL(glShaderSource); if (!r_) return;
+    int desktop = 0; size_t vs = 0, ve = 0;
+    for (GLsizei i = 0; i < n && src; i++) {
+        if (!src[i]) continue;
+        size_t l = (len && len[i] >= 0) ? (size_t)len[i] : strlen(src[i]);
+        if (!l) continue;
+        desktop = vkg_glsl_desktop_ver(src[i], l, &vs, &ve);
+        break;
+    }
+    if (!desktop) { FP_IN; r_(s, n, src, len); FP_OUT; return; }
+    size_t tot = 0;
+    for (GLsizei i = 0; i < n; i++) if (src[i]) tot += (len && len[i] >= 0) ? (size_t)len[i] : strlen(src[i]);
+    char *cat = (char *)malloc(tot + 1);
+    if (!cat) { FP_IN; r_(s, n, src, len); FP_OUT; return; }
+    size_t off = 0;
+    for (GLsizei i = 0; i < n; i++) if (src[i]) {
+        size_t l = (len && len[i] >= 0) ? (size_t)len[i] : strlen(src[i]);
+        memcpy(cat + off, src[i], l); off += l;
+    }
+    cat[tot] = '\0';
+    size_t need = vkg_glsl_desktop_to_es(cat, tot, NULL, 0);
+    char *es = need ? (char *)malloc(need + 1) : NULL;
+    if (!es) { free(cat); FP_IN; r_(s, n, src, len); FP_OUT; return; }
+    vkg_glsl_desktop_to_es(cat, tot, es, need + 1);
+    const GLchar *one = es; GLint one_len = (GLint)need;
+    FP_IN; r_(s, 1, &one, &one_len); FP_OUT;
+    free(es); free(cat);
+}
+HOOK(glCompileShader, void, GLuint s) {
+    REAL(glCompileShader); if (!r_) return;
+    FP_IN; r_(s);
+    __typeof__(&glGetShaderiv) gsv = (__typeof__(&glGetShaderiv))sym("glGetShaderiv");
+    __typeof__(&glGetShaderInfoLog) gsil = (__typeof__(&glGetShaderInfoLog))sym("glGetShaderInfoLog");
+    GLint ok = 1;
+    if (gsv) gsv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok && gsil) {
+        char log[512]; GLsizei llen = 0;
+        gsil(s, (GLsizei)sizeof log - 1, &llen, log);
+        log[llen > 0 && llen < (GLsizei)sizeof log ? llen : 0] = '\0';
+        LOG("[RED] [gl] glCompileShader(%u) failed: %s", s, log);
+    }
+    FP_OUT;
+}
+
 // The rest of the functions the game calls, forwarded as they are
 FWDV(glActiveTexture, (GLenum t), (t))
 FWDV(glAttachShader, (GLuint p, GLuint s), (p, s))
@@ -482,10 +611,8 @@ FWDV(glBlendFuncSeparate, (GLenum a, GLenum b, GLenum c, GLenum d), (a, b, c, d)
 FWDV(glBufferData, (GLenum t, GLsizeiptr n, const void *p, GLenum u), (t, n, p, u))
 FWDV(glBufferSubData, (GLenum t, GLintptr o, GLsizeiptr n, const void *p), (t, o, n, p))
 FWD(GLenum, glCheckFramebufferStatus, (GLenum t), (t))
-FWDV(glClear, (GLbitfield m), (m))
 FWDV(glClearColor, (GLfloat r, GLfloat g, GLfloat b, GLfloat a), (r, g, b, a))
 FWDV(glColorMask, (uint32_t r, uint32_t g, uint32_t b, uint32_t a), (r, g, b, a))
-FWDV(glCompileShader, (GLuint s), (s))
 FWD(GLuint, glCreateProgram, (void), ())
 FWD(GLuint, glCreateShader, (GLenum t), (t))
 FWDV(glDeleteBuffers, (GLsizei n, const GLuint *b), (n, b))
@@ -496,8 +623,6 @@ FWDV(glDepthFunc, (GLenum f), (f))
 FWDV(glDepthMask, (uint32_t f), (f))
 FWDV(glDisable, (GLenum c), (c))
 FWDV(glDisableVertexAttribArray, (GLuint i), (i))
-FWDV(glDrawArrays, (GLenum m, GLint f, GLsizei n), (m, f, n))
-FWDV(glDrawElements, (GLenum m, GLsizei n, GLenum t, const void *i), (m, n, t, i))
 FWDV(glEnable, (GLenum c), (c))
 FWDV(glEnableVertexAttribArray, (GLuint i), (i))
 FWD(GLsync, glFenceSync, (GLenum c, GLbitfield f), (c, f))
@@ -524,20 +649,16 @@ FWD(GLint, glGetUniformLocation, (GLuint p, const GLchar *n), (p, n))
 FWD(GLboolean, glIsFramebuffer, (GLuint f), (f))
 FWD(GLboolean, glIsProgram, (GLuint p), (p))
 FWD(GLboolean, glIsRenderbuffer, (GLuint r), (r))
-FWDV(glLinkProgram, (GLuint p), (p))
 FWDV(glPixelStorei, (GLenum p, GLint v), (p, v))
 FWDV(glReadPixels, (GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum t, void *p), (x, y, w, h, f, t, p))
 FWDV(glReleaseShaderCompiler, (void), ())
 FWDV(glRenderbufferStorage, (GLenum t, GLenum f, GLsizei w, GLsizei h), (t, f, w, h))
 FWDV(glScissor, (GLint x, GLint y, GLsizei w, GLsizei h), (x, y, w, h))
-FWDV(glShaderSource, (GLuint s, GLsizei n, const GLchar *const *src, const GLint *len), (s, n, src, len))
 FWDV(glStencilFunc, (GLenum f, GLint r, GLuint m), (f, r, m))
 FWDV(glStencilMask, (GLuint m), (m))
 FWDV(glStencilOp, (GLenum a, GLenum b, GLenum c), (a, b, c))
-FWDV(glTexImage2D, (GLenum t, GLint l, GLint ifmt, GLsizei w, GLsizei h, GLint b, GLenum f, GLenum ty, const void *p), (t, l, ifmt, w, h, b, f, ty, p))
 FWDV(glTexParameteri, (GLenum t, GLenum p, GLint v), (t, p, v))
 FWDV(glTexStorage2D, (GLenum t, GLsizei l, GLenum f, GLsizei w, GLsizei h), (t, l, f, w, h))
-FWDV(glTexSubImage2D, (GLenum t, GLint l, GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum ty, const void *p), (t, l, x, y, w, h, f, ty, p))
 FWDV(glUniform1f, (GLint l, GLfloat a), (l, a))
 FWDV(glUniform1fv, (GLint l, GLsizei n, const GLfloat *v), (l, n, v))
 FWDV(glUniform1i, (GLint l, GLint a), (l, a))
@@ -558,7 +679,7 @@ FWDV(glViewport, (GLint x, GLint y, GLsizei w, GLsizei h), (x, y, w, h))
 // glDrawRangeElements, glDispatchCompute) and inside glProgramBinary. The entry keeps the caller's two stack slots at its own sp for dm_bigstack_enter (a 9th and 10th integer
 // argument), sets FPCR 0 unless DM_VK_GUEST_FPCR=1 (vka_gl_fwd_fp), calls the function through the big host stack and puts the caller's FPCR back; x0 / d0-d3 come back untouched.
 // A function with more than two stack-passed arguments cannot come this way (fwd_wide below)
-#define NFWD 512
+#define NFWD 1024
 void *vka_gl_fwd[NFWD] __attribute__((visibility("hidden")));
 int vka_gl_fwd_fp __attribute__((visibility("hidden")));   // 1: the stubs set the host's FPCR around the call (set before the first stub is handed out)
 extern const char vka_gl_fwd_stubs[];   // 8 bytes a stub: mov x9, #k; b vka_gl_fwd_entry
@@ -573,7 +694,7 @@ __asm__(".text\n.p2align 2\n" PLAT_ASM_SYM(vka_gl_fwd_entry) ":\n"
         "    mrs x9, fpcr\n    cmp x9, x19\n    b.eq 2f\n    msr fpcr, x19\n"
         "2:  ldr x19, [sp, #16]\n    ldp x29, x30, [sp, #32]\n    add sp, sp, #48\n    ret\n"
         ".p2align 3\n.globl " PLAT_ASM_SYM(vka_gl_fwd_stubs) "\n" PLAT_ASM_HIDDEN " " PLAT_ASM_SYM(vka_gl_fwd_stubs) "\n" PLAT_ASM_SYM(vka_gl_fwd_stubs) ":\n"
-        ".set vka_gl_fwd_k, 0\n.rept 512\n    mov x9, #vka_gl_fwd_k\n    b " PLAT_ASM_SYM(vka_gl_fwd_entry) "\n.set vka_gl_fwd_k, vka_gl_fwd_k + 1\n.endr\n");
+        ".set vka_gl_fwd_k, 0\n.rept 1024\n    mov x9, #vka_gl_fwd_k\n    b " PLAT_ASM_SYM(vka_gl_fwd_entry) "\n.set vka_gl_fwd_k, vka_gl_fwd_k + 1\n.endr\n");
 // The OpenGL ES 3.2 functions and extensions with more than two stack-passed arguments, which the stub cannot carry (vka_glattr.h): the wrapped ones are served above, and reach
 // this only when the system lacks them; the others get a null pointer   // PEANUTS: the table moved to vka_glattr.h, its wrapped names served by WIDE
 static int fwd_wide(const char *name) { return vkg_wide_is_refused(name); }

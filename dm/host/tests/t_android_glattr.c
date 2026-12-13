@@ -26,6 +26,39 @@ int main(void) {
     CHECK(n == 2 && out[0] == 0x3098 && out[1] == 3, "the version kept");
     CHECK(out[2] == VKG_CONTEXT_FLAGS && out[3] == 0x1 && out[4] == VKG_NONE, "the profile mask gone, forward compatibility dropped from the flags");
 
+    // desktop OpenGL 4.5 context attrs clamp to ES 3 (minor omitted); ES 3.2 passes unchanged
+    const int32_t ctx45[] = {VKG_CONTEXT_MAJOR_VERSION, 4, VKG_CONTEXT_MINOR_VERSION, 5, VKG_CONTEXT_FLAGS, VKG_FORWARD_COMPATIBLE_BIT, VKG_NONE};
+    n = vkg_context_attrs(ctx45, out, 64);
+    CHECK(n == 2 && out[0] == VKG_CONTEXT_MAJOR_VERSION && out[1] == 3 && out[2] == VKG_CONTEXT_FLAGS && out[3] == 0 && out[4] == VKG_NONE, "desktop GL 4.5 clamps to ES 3");
+    const int32_t ctx32[] = {VKG_CONTEXT_MAJOR_VERSION, 3, VKG_CONTEXT_MINOR_VERSION, 2, VKG_NONE};
+    n = vkg_context_attrs(ctx32, out, 64);
+    CHECK(n == 2 && out[0] == VKG_CONTEXT_MAJOR_VERSION && out[1] == 3 && out[2] == VKG_CONTEXT_MINOR_VERSION && out[3] == 2 && out[4] == VKG_NONE, "ES 3.2 kept");
+
+    // desktop GLSL #version detection
+    size_t vs = 0, ve = 0;
+    const char *sh450 = "#version 450\nvoid main(){}";
+    CHECK(vkg_glsl_desktop_ver(sh450, strlen(sh450), &vs, &ve) && vs == 0 && ve == 12, "desktop #version 450 detected");
+    const char *sh150 = "  #version 150 core\n#define X 1\n";
+    CHECK(vkg_glsl_desktop_ver(sh150, strlen(sh150), &vs, &ve) && vs == 2 && ve == 19, "desktop #version 150 core detected");
+    const char *sh300es = "#version 300 es\nprecision highp float;\n";
+    CHECK(!vkg_glsl_desktop_ver(sh300es, strlen(sh300es), &vs, &ve), "ES #version 300 es left untouched");
+    const char *sh100 = "precision mediump float;\nvoid main(){}\n";
+    CHECK(!vkg_glsl_desktop_ver(sh100, strlen(sh100), &vs, &ve), "ES 1.00 without #version left untouched");
+
+    // desktop GLSL -> ES 3.20 rewrite: float comparisons promoted, int comparisons preserved
+    const char *desk = "#version 450\nuniform float invert, mono; uniform int type;\nvoid main(){ if(invert > 0 || mono > 0 && color.a > 0 && type == 0) {} }";
+    char buf[512];
+    size_t rlen = vkg_glsl_desktop_to_es(desk, strlen(desk), buf, sizeof buf);
+    CHECK(rlen > 0 && strstr(buf, "#version 320 es\nprecision highp float;\n") == buf, "desktop header rewritten to ES 3.20");
+    CHECK(strstr(buf, "invert > 0.0") && strstr(buf, "mono > 0.0") && strstr(buf, "color.a > 0.0"), "float comparisons promoted to float literals");
+    CHECK(strstr(buf, "type == 0)") != NULL, "int comparison preserved");
+    CHECK(vkg_glsl_desktop_to_es(sh300es, strlen(sh300es), buf, sizeof buf) == 0, "ES shader returns 0 (untouched)");
+
+    // desktop unsized internalformat -> ES 3 sized internalformat
+    CHECK(vkg_tex_ifmt(0x1903, 0x1401) == 0x8229, "GL_RED + GL_UNSIGNED_BYTE -> GL_R8");
+    CHECK(vkg_tex_ifmt(0x8227, 0x1401) == 0x822B, "GL_RG + GL_UNSIGNED_BYTE -> GL_RG8");
+    CHECK(vkg_tex_ifmt(0x1908, 0x1401) == 0x1908, "GL_RGBA passes untouched");
+
     // PEANUTS begin: the GL names with more than two stack-passed arguments: the ones with a wrapper (vka_gl.c WIDE) are no longer refused, the rest still are
     const char *wrapped[] = {"glTexSubImage3D", "glTexSubImage3DOES", "glCompressedTexSubImage3D", "glCompressedTexSubImage3DOES", "glCopyImageSubData", "glCopyImageSubDataEXT", "glCopyImageSubDataOES"};
     const char *refused[] = {"glCopyImageSubDataNV", "glTexSubImage3DNV", "glCompressedTexSubImage3DNV", "glExtGetTexSubImageQCOM", "glClearTexSubImageEXT", "glGetPerfCounterInfoINTEL"};
