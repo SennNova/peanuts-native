@@ -185,7 +185,7 @@ class Wiring(unittest.TestCase):
         self.assertIn('BuildListener.FILE_DAMAGED', svc)
         self.assertIn('String missingKey = Compressed.keys(why, name, !deleted);', svc)
         self.assertIn('deleteUnpacked(tmp);', svc)
-        lib = self.read('ui/Library.java')
+        lib = self.read('ui/LibraryBuildCard.java')
         self.assertIn('case BuildListener.FILE_DAMAGED:', lib)
         native = self.read('importer/Native.java')
         self.assertIn('public static native void   cancel(boolean on);', native)

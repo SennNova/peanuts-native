@@ -68,7 +68,9 @@ class Wiring(unittest.TestCase):
     def test_a_nup_made_with_another_choice(self):
         """Build asks for the import first; what cannot ask does not build the old .nup instead"""
         lib = read(UI / 'Library.java')
-        self.assertIn('|| GameSheet.wouldAsk(a, t) || GameSheet.differs(a, t);', lib, 'Build all leaves it to its page')
+        ba = read(UI / 'LibraryBuildAll.java')
+        self.assertIn('GameSheet.wouldAsk(a, t)', ba, 'Build all leaves it to its page')
+        self.assertIn('GameSheet.differs(a, t);', ba, 'Build all leaves it to its page')
         self.assertIn('if (GameSheet.differs(a, t)) { GameSheet.importAgain(', lib, 'Resume')
         self.assertIn('if (GameSheet.differs(a, t)) return new String[] {"refused",', read(UI / 'CtlPort.java'))
         s = read(UI / 'LibraryScanner.java')

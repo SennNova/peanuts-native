@@ -91,7 +91,7 @@ class Wiring(unittest.TestCase):
         lib = read(UI / 'Library.java')
         self.assertIn('if (k.building) { k.tap = () -> BuildsPage.open(a, r.id());', lib, 'a cover that builds, waits or stopped: Builds')
         self.assertIn('GameSheet.open(a, t.titleId);', lib, "a game without a build: its page's Build area")
-        self.assertIn('left = PUi.button(a, "Open Builds", PUi.Kind.TONAL', lib, "Home's build card opens Builds")
+        self.assertIn('left = PUi.button(a, "Open Builds", PUi.Kind.TONAL', read(UI / 'LibraryBuildCard.java'), "Home's build card opens Builds")
         self.assertNotIn('full.add(queueCard(waiting));', lib, "Up next is the Builds page's")
         self.assertIn('i.open = () -> BuildsPage.open(a, titleId);', lib, "the bottom screen's A")
         self.assertIn('keyButton(c, "A", "Open Builds"', read(UI / 'BottomPanel.java'))

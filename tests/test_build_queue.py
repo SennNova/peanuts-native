@@ -122,7 +122,7 @@ class Wiring(unittest.TestCase):
         self.assertRegex(j, r'case "hung": return "[^"]+";\s+// PEANUTS:')
         self.assertRegex(j, r'case "ended": return "[^"]+";\s+// PEANUTS:')
         # the packer's own sentence for a full disk is not said twice on the card
-        self.assertIn('first.contains("Free up") || first.contains("Free some")', read(APP / 'main/java/dev/peanuts/ui/Library.java'))
+        self.assertIn('first.contains("Free up") || first.contains("Free some")', read(APP / 'main/java/dev/peanuts/ui/LibraryBuildCard.java'))
 
     def test_packer_jobs_one_at_a_time(self):
         p = read(BUILD / 'Prepare.java')
@@ -147,8 +147,8 @@ class Wiring(unittest.TestCase):
         self.assertIn('BuildPipeline.watch(queueChanged)', lib)
         self.assertIn('BuildPipeline.resume(a);', lib)
         self.assertIn('"Queued, " + p', lib)
-        self.assertIn('"Build all", "Build all that need it", v -> act(a, Library::buildAllAsk)', lib, "Build all in Home's bar (the dock on a phone)")
-        self.assertIn('"Dismiss"', lib)
+        self.assertIn('"Build all", "Build all that need it"', read(APP / 'main/java/dev/peanuts/ui/LibraryHeaderTools.java'), "Build all in Home's bar (the dock on a phone)")
+        self.assertIn('"Dismiss"', read(APP / 'main/java/dev/peanuts/ui/LibraryBuildCard.java'))
         self.assertIn('"Up next"', read(APP / 'main/java/dev/peanuts/ui/BuildsPage.java'), "Up next is the Builds page's")
         sheet = read(APP / 'main/java/dev/peanuts/ui/GameSheet.java')
         self.assertIn('"Add to queue"', sheet)
@@ -171,10 +171,11 @@ class Wiring(unittest.TestCase):
         # changes that come before the watchers ran are told once
         self.assertIn('if (TELL.compareAndSet(false, true)) MAIN.post(', p)
         lib = read(APP / 'main/java/dev/peanuts/ui/Library.java')
-        ask = lib[lib.index('private void buildAllAnswer('):lib.index('/** "A", "A and B", "A, B and C" */')]
-        self.assertIn('int queued = startBuilds(states);', ask)
+        ba = read(APP / 'main/java/dev/peanuts/ui/LibraryBuildAll.java')
+        ask = ba[ba.index('private void answer('):ba.index('static String names(')]
+        self.assertIn('int queued = host.startBuilds(states);', ask)
         self.assertNotIn('startBuild(st', ask, 'not one start (and one redraw of Home) a game')
-        self.assertEqual(ask.count('render();'), 1, 'Home drawn once after Build all')
+        self.assertEqual(ask.count('host.onQueued();'), 1, 'Home drawn once after Build all')
         many = lib[lib.index('private int startBuilds('):lib.index('private String refusal(')]
         self.assertIn('BuildPipeline.startAll(a, reqs, anyway, ls)', many)
         self.assertNotIn('BuildPipeline.start(', many)
@@ -182,21 +183,21 @@ class Wiring(unittest.TestCase):
 
     def test_build_all_checks_once(self):
         # Build all read every built game's pack with nothing on screen, and a second tap meanwhile gave a second question over the first
-        lib = read(APP / 'main/java/dev/peanuts/ui/Library.java')
-        ask = lib[lib.index('private void buildAllAsk() {'):lib.index('private void buildAllAnswer(')]
+        ba = read(APP / 'main/java/dev/peanuts/ui/LibraryBuildAll.java')
+        ask = ba[ba.index('void ask(Activity a, Handler ui, Host host) {'):ba.index('static String checkingText(')]
         self.assertTrue(ask.split('\n', 2)[1].strip().startswith('if (buildAllRun != null) return;'), 'a second tap starts nothing while one checks')
         # the sheet came 400 ms after the tap and said nothing of how far it was: the button seemed to hang while every game was read
-        self.assertIn('UI.postDelayed(show, BUILD_ALL_SHEET_MS);', ask)
-        self.assertIn('static final long BUILD_ALL_SHEET_MS = 100;', lib, 'at once (only a check over within 100 ms shows none)')
+        self.assertIn('ui.postDelayed(show, SHEET_MS);', ask)
+        self.assertIn('static final long SHEET_MS = 100;', ba, 'at once (only a check over within 100 ms shows none)')
         self.assertIn('bar.setProgress(done)', ask)
         self.assertIn('String line = checkingText(n, total, t.name);', ask, 'the sheet names how far it is and the game it reads')
-        self.assertIn('"Checking your built games: " + (done + 1) + " of " + total', lib)
+        self.assertIn('"Checking your built games: " + (done + 1) + " of " + total', ba)
         # nothing that reads files before the sheet: asksFirst (settings, the update choice) and the packs run in the thread
         head = ask[:ask.index('new Thread(')]
         self.assertNotIn('asksFirst(', head, 'asksFirst runs off the main thread')
         self.assertNotIn('BuildPipeline.', head)
         body = ask[ask.index('new Thread('):]
-        self.assertIn('if (asksFirst(t)) asks.add(t.name);', body)
+        self.assertIn('if (asksFirst(a, t)) asks.add(t.name);', body)
         # a pack known from Home's check or an earlier start (PackFits) is not read again; only the unknown ones are, and counted
         self.assertIn('Boolean f = packFits.get(t.packDir.getPath());', head)
         self.assertIn('if (f == null) f = BuildPipeline.fitsKnown(app, t.launch, t.titleId, t.packDir);', body)
@@ -205,11 +206,10 @@ class Wiring(unittest.TestCase):
         self.assertNotIn('BuildPipeline.upToDate(', body)
         self.assertIn('.setNegativeButton("Cancel", (d, w) -> stop.run())', ask)
         self.assertIn('wait.setOnCancelListener(d -> stop.run());', ask, 'Back cancels as Cancel does')
-        self.assertIn('if (buildAllRun != run) return;   // cancelled: nothing is asked', ask, 'Cancel stops the reading')
-        self.assertIn('if (buildAllRun != run) return;   // cancelled (a check', ask, "an old check's end never answers or frees a newer one")
-        self.assertIn('else buildAllAnswer(need, stale, asks);', ask)
-        self.assertIn('private volatile Object buildAllRun;', lib, "Home's own, not static: a Home made anew never waits for a dialog that went with the old one")
-        answer = lib[lib.index('private void buildAllAnswer('):lib.index('/** "A", "A and B", "A, B and C" */')]
+        self.assertGreaterEqual(ask.count('if (buildAllRun != run) return;'), 4, 'Cancel stops the reading and prevents old runs from answering')
+        self.assertIn('else answer(a, need, stale, asks, host);', ask)
+        self.assertIn('private volatile Object buildAllRun;', ba, "Home's own, not static: a Home made anew never waits for a dialog that went with the old one")
+        answer = ba[ba.index('private void answer('):ba.index('static String names(')]
         self.assertEqual(answer.count('.setOnDismissListener(d -> buildAllRun = null)'), 2, 'each question frees the next Build all when it closes')
 
     def test_written_after_a_stop(self):

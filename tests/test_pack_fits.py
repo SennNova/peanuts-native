@@ -65,14 +65,14 @@ class Wiring(unittest.TestCase):
         self.assertIn('new File(c.getApplicationContext().getFilesDir(), "pack-fits.tsv")', p, "the app's own files")
 
     def test_home_and_build_all(self):
-        lib = read(APP / 'main/java/dev/peanuts/ui/Library.java')
-        check = method(lib, 'private void checkPacks(List<LibraryScanner.Title> ts) {')
+        ba = read(APP / 'main/java/dev/peanuts/ui/LibraryBuildAll.java')
+        check = method(ba, 'private static void checkPacks(Activity a, Handler ui, List<LibraryScanner.Title> ts, Runnable refreshTools) {')
         self.assertIn('BuildPipeline.upToDateKept(app, t.launch, t.titleId, t.packDir)', check)
         self.assertIn('THREAD_PRIORITY_BACKGROUND', check)
-        ask = method(lib, 'private void buildAllAsk() {')
+        ask = method(ba, 'void ask(Activity a, Handler ui, Host host) {')
         self.assertIn('BuildPipeline.fitsKnown(app, t.launch, t.titleId, t.packDir)', ask, 'a pack known from an earlier start is not read again')
         self.assertIn('BuildPipeline.upToDateKept(app, t.launch, t.titleId, t.packDir)', ask)
-        self.assertNotIn('BuildPipeline.upToDate(', lib, 'every check of Home goes through the kept answers')
+        self.assertNotIn('BuildPipeline.upToDate(', ba, 'every check of Home goes through the kept answers')
 
 
 if __name__ == '__main__':

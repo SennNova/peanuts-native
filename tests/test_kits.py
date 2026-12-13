@@ -103,7 +103,7 @@ class Wiring(unittest.TestCase):
         a = read(BUILD / 'KitsAhead.java')
         self.assertEqual(a.count('Kits.allowed(c)'), 3, 'the daily check, a check now and the check at the start wait for the yes')
         self.assertIn('if (!allowed(c))', read(BUILD / 'Kits.java'))
-        lib = read(APP / 'src/main/java/dev/peanuts/ui/Library.java')
+        lib = read(APP / 'src/main/java/dev/peanuts/ui/LibraryKitDialogs.java')
         self.assertIn('"Allow build kit downloads"', lib, 'the build card asks')
         self.assertIn('Download build kits', read(APP / 'src/main/java/dev/peanuts/ui/KitsUi.java'), 'and Settings has the switch')
 
@@ -131,9 +131,10 @@ class Wiring(unittest.TestCase):
             self.assertNotIn('getAssets().open("pack/tools.zip")', read(BUILD / f), f + ' reads the tables through Kits.tables')
 
     def test_card_and_settings(self):
-        lib = read(APP / 'src/main/java/dev/peanuts/ui/Library.java')
-        self.assertIn('case BuildListener.NO_KIT:', lib)
-        self.assertIn('"Use a kit file…"', lib)
+        card = read(APP / 'src/main/java/dev/peanuts/ui/LibraryBuildCard.java')
+        kits_dlg = read(APP / 'src/main/java/dev/peanuts/ui/LibraryKitDialogs.java')
+        self.assertIn('case BuildListener.NO_KIT:', card)
+        self.assertIn('"Use a kit file', kits_dlg)
         self.assertIn('if (KitImportUi.result(a, request, result, data)) return true;', read(APP / 'src/main/java/dev/peanuts/ui/LibrarySettings.java'))
         self.assertIn('r("Build kits", "kit")', read(APP / 'src/main/java/dev/peanuts/ui/SettingsSections.java'))
         self.assertIn('dev.peanuts.build.KitsAhead', read(APP / 'src/main/AndroidManifest.xml'))
@@ -175,11 +176,11 @@ class Wiring(unittest.TestCase):
     def test_no_dead_end_after_the_notification(self):
         """The stop's notification opens the Builds page: a missing kit offers the yes there too, not a Retry that stops again (#1377)"""
         ui = APP / 'src/main/java/dev/peanuts/ui'
-        lib, page = read(ui / 'Library.java'), read(ui / 'BuildsPage.java')
-        self.assertIn('View[] k = kitButtons(a, () -> resumeBuild(t), t.titleId);', lib, 'the build card')
+        card, kits_dlg, page = read(ui / 'LibraryBuildCard.java'), read(ui / 'LibraryKitDialogs.java'), read(ui / 'BuildsPage.java')
+        self.assertIn('View[] k = LibraryKitDialogs.kitButtons(a, () -> host.resumeBuild(t), t.titleId);', card, 'the build card')
         case = page[page.index('case BuildListener.NO_KIT:'):]
         self.assertIn('Library.kitButtons(a, () -> lib.resumeBuild(t), t.titleId)', case[:case.index('break;')], "the Builds page and the game's Build area")
-        helper = lib[lib.index('static View[] kitButtons('):]
+        helper = kits_dlg[kits_dlg.index('static View[] kitButtons('):]
         helper = helper[:helper.index('\n    }\n')]
         self.assertIn('Kits.allow(a, true)', helper[helper.index('"Allow build kit downloads"'):], 'the button allows downloads')
         self.assertIn('resume.run();', helper[helper.index('Kits.allow(a, true)'):], 'and then the build goes on')

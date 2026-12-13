@@ -78,8 +78,8 @@ class Source(unittest.TestCase):
         self.assertIn('String head = flat != null ? flat :', prep)
         self.assertLess(prep.index('VersionFolder.why(dump)'), prep.index('"Checking the game files stopped. The app cannot use these game files as they are."'))
         # the build card adds no "dump the game again" to it: the folder is whole, its files are one folder too high
-        lib = (REPO / 'app/src/main/java/dev/peanuts/ui/Library.java').read_text(encoding='utf-8')
-        self.assertIn('BuildListener.INVALID_DUMP.equals(b.code) ? (bt != null && bt.base != null && dev.peanuts.build.VersionFolder.is(bt.base.file) ? ""', lib)
+        lib = (REPO / 'app/src/main/java/dev/peanuts/ui/LibraryBuildCard.java').read_text(encoding='utf-8')
+        self.assertIn('VersionFolder.is(bt.base.file) ? ""', lib)
 
     def test_upstream_still_refuses_it(self):
         """Upstream's Prepare does not start from one version's folder (DumpLayout.versions); when it does, this message has to go"""

@@ -53,7 +53,8 @@ class Library(unittest.TestCase):
             self.assertIn(line, r)
         self.assertIn('if (building > 0) {', r, 'the Building chip as before')
         self.assertIn('if (hidden > 0) {', r, 'the hidden games toggle as before')
-        tools = method(self.src, 'Tools(Activity a, boolean dock) {')
+        hdr = (UI / 'LibraryHeaderTools.java').read_text(encoding='utf-8')
+        tools = method(hdr, 'Tools(Activity a, boolean dock, Actions actions) {')
         for kept in ('"Build all"', 'R.drawable.ic_sort', '"Find"', '"View"'):
             self.assertIn(kept, tools, 'the buttons stay without a tab row (in the header, or the dock on a phone upright)')
         self.assertIn('tools(rows, any);', r, 'render says what they show')

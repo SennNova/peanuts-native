@@ -31,7 +31,7 @@ class SmallerApp(unittest.TestCase):
         self.assertIn('SmallerApp.offer(a, ids, packs);', read(self.UI / 'Library.java'))
 
     def test_a_kit_file_is_named(self):
-        self.assertIn('Kits.fileName(a, titleId)', read(self.UI / 'Library.java'))
+        self.assertIn('Kits.fileName(a, titleId)', read(self.UI / 'LibraryKitDialogs.java'))
 
 
 if __name__ == '__main__':

@@ -62,7 +62,7 @@ class Wiring(unittest.TestCase):
         # the Prepare card (BuildLogUi.card) and its Manage sheet, Home's build card
         self.assertIn('dev.peanuts.ui.BuildLogUi.card(a, card, ', self.ond)
         self.assertIn('dev.peanuts.ui.BuildLogUi.shareLog(a, j.titleId(), j.name(), null, null)', self.ond)
-        self.assertIn('BuildLogUi.shareLog(a, b.titleId, name, null, null)', self.lib)
+        self.assertIn('BuildLogUi.shareLog(a, b.titleId, name, null, null)', read(UI / 'LibraryBuildCard.java'))
         card = self.ui.split('public static void card(')[1].split('\n    }\n')[0]
         self.assertIn('shareLog(a, j[0], j[1], null, null)', card)
 

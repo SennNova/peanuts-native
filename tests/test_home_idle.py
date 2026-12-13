@@ -38,7 +38,8 @@ class StaleCheck(unittest.TestCase):
         self.assertIn('"peanuts-stale"', chk)
 
     def test_stale_games_needs_only_the_path(self):
-        sg = method(self.lib, 'private static boolean staleGames(List<Upstream.Entry> list, Activity act) {')
+        pruner = (UI / 'LibraryStalePruner.java').read_text(encoding='utf-8')
+        sg = method(pruner, 'static boolean staleGames(List<Upstream.Entry> list, Activity act) {')
         for field in ('e.ready', 'e.packDir', 'e.titleId', 'e.name'):
             self.assertNotIn(field, sg, 'staleGames must keep reading gameDir only, or the light list is not enough')
         self.assertIn('if (new File(gameDir).exists()) { missingSince.remove(gameDir); continue; }', sg, 'a removed or returned file is still seen every tick')
