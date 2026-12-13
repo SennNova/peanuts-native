@@ -492,14 +492,6 @@ public final class PackService extends Service {
         }
     }
 
-    /** PEANUTS: an env.txt value for a worker count, kept to the memory plan's counts */
-    private String capped(String key, String value, BuildMemory.Plan mem) {
-        if (key.equals("DMSH_VK_XLATE_J")) return BuildMemory.cap(value, mem.xlate);
-        if (key.equals("PN_REWRITE_J")) return BuildMemory.cap(value, mem.workers);   // PEANUTS: the rewrite's forks, as the split's workers (found in review)
-        if (key.equals("J") || key.equals("DMSH_VK_WORKERS") || key.equals("DMSH_VK_PROCS")) return BuildMemory.cap(value, mem.workers);
-        return value;
-    }
-
     /** PEANUTS: the memory now, for the step log */
     private String memLine() { String m = BuildMemory.readMeminfo(); return "memory " + BuildMemory.meminfoMb(m, "MemAvailable") + " of " + BuildMemory.meminfoMb(m, "MemTotal") + " MB free"; }
 
@@ -1210,154 +1202,19 @@ public final class PackService extends Service {
         String upRomfs = DumpCheck.versionPath(dump, j.version(), "romfs"), upMain = DumpCheck.versionPath(dump, j.version(), "exefs/main");
         if (j.program() > 0) { upRomfs = DumpCheck.programPath(dump, j.program(), "romfs"); upMain = DumpCheck.programPath(dump, j.program(), "exefs/main"); }   // PEANUTS: program n's packages
         File split = new File(od, "split"), splitTmp = new File(od, "split.tmp"), splitScan = j.splitScan(this), xlate = j.results(this), lib = new File(od, "lib");
-        String tool;
-        String[] argv;
-        List<String> selected = null;
-        String keysFrom = ShaderLibs.SELECTED;   // where the shaders step's key list comes from, for its log line
-        String absentFile = "";   // PEANUTS: validated exclusions for this invocation, including paired pixel shaders
-        String otherVersionsNote = null;   // PEANUTS: the line for a dump that lacks only other listed versions' shaders (ShaderLibs.otherVersionsLine), for the step's log
-        // The tools' arguments: the in-process forms (pack_android.py --in-process: the rewriter in the same Python; shader_split.py with J=1 below: no process pool;
-        // vk_android_build.py with the translator and the validator as libraries, XLATE / SPIRV_VAL below; the app's process must not fork, ONDEVICE.md "No subprocesses").
-        // The split is resumable by RomFS file: its scan results are kept in the app's own storage (Job.splitScan, DM_SPLIT_RESUME, shader_split.py ScanCache) and a rerun scans only the files
-        // that have none; it writes its outputs into split/ at its end, which counts as complete only once its marker is written after them (Outputs: no folder is
-        // renamed on shared storage, where MediaProvider may refuse it).
-        // The shaders step is resumable by shader: each result is a file in the app's own storage (Job.results, DMSH_VK_RESULTS) and a rerun skips the shaders that have one; it writes the
-        // library (lib/v-<DMSH_VK_CHAIN>/) from the results at its end. The pack step copies the library into the pack (--shader-cache)
-        switch (s) {
-            case "rewrite":
-                tool = "scripts/pack_android.py";
-                argv = new String[] {dump.getPath(), "--version", v, "--out", pack.getPath(), "--code-only", "-j", "1", "--in-process"};
-                if (j.program() > 0) { argv = java.util.Arrays.copyOf(argv, argv.length + 2); argv[argv.length - 2] = "--program"; argv[argv.length - 1] = String.valueOf(j.program()); }   // PEANUTS
-                // PEANUTS begin: a modded variant build's extra argv (--modules/--mod-exefs/--mod-patches), carried on the job as mod_args
-                // (Job.modArgs, dev.peanuts.build.ModdedBuild/Prepare.runModded). Empty for a normal job, so this never changes an unmodded argv.
-                String modArgs = j.modArgs();
-                if (!modArgs.isEmpty()) {
-                    String[] extra = modArgs.split("\n");
-                    String[] withMods = java.util.Arrays.copyOf(argv, argv.length + extra.length);
-                    System.arraycopy(extra, 0, withMods, argv.length, extra.length);
-                    argv = withMods;
-                }
-                // PEANUTS end
-                break;
-            case "split":
-                // only outputs a stopped run may have half written: the split writes them all at its end; what it kept is in Job.splitScan. The marker goes first
-                Outputs.begin(split);
-                Job.deleteTree(splitTmp);   // left by an older build, which wrote into split.tmp/ and renamed it
-                tool = "packer/shader_split.py";
-                argv = new String[] {upRomfs, upMain, new File(split, "pkg").getPath(),
-                        new File(split, "shader_map.tsv").getPath(), new File(split, "shader_facts.tsv").getPath(), new File(split, "shader_pairs.tsv").getPath(),
-                        new File(split, "pso_pairs.tsv").getPath()};
-                // PEANUTS begin: direct NSP/XCI add-ons for shader_split.py (joined by LIST_SEP '\u001f' so commas in paths stay intact)
-                if (dev.peanuts.build.NspDirect.isDirect(dump)) {
-                    List<String> aocPaths = dev.peanuts.build.NspDirect.pythonAocPaths(dump);
-                    if (!aocPaths.isEmpty()) {
-                        argv = java.util.Arrays.copyOf(argv, argv.length + 1);
-                        argv[argv.length - 1] = String.join("\u001f", aocPaths);
-                    }
-                }
-                // PEANUTS end
-                break;
-            case "shaders": {
-                // the split went (a finished job deletes it; an APK update then translates again), or it is not complete (no marker; also an older build's split/): split first
-                if (!Outputs.complete(split)) {
-                    if (checking) return "no split to check with";   // PEANUTS: the check changes nothing of the job (checkKept)
-                    j.stepState("split", "pending");
-                    return "interrupted";
-                }
-                // Try anyway: the split need not be the profile's list byte for byte; vk_android_build.py still finds each shader by its key, and with DMSH_VK_REQUIRE_ALL=0 (below)
-                // writes the library without the shaders this build of the game lacks, counted in one [RED] line of shaders.log
-                // PEANUTS begin: a split that read no shader makes an empty library, and a pack that cannot draw: stopped here, with or without Try anyway, unless
-                // the profile says the game has no NVN shaders (scripts/pack_android.py empty_split is the same stop on the PC)
-                String empty = emptySplit(j, split);
-                if (empty != null) return empty;
-                // PEANUTS end
-                String bad = j.tryAnyway() ? null : splitMatchesProfile(j, split);
-                if (bad != null) return bad;
-                tool = engine.simulated() ? "packer/vk_android_build.py" : "engine/peanuts/reuse/shader_reuse.py";   // PEANUTS: vk_android_build.py run by a wrapper that keeps the older library's shaders whose translation is the same (issue #120)
-                argv = new String[] {"--target", "vulkan", new File(split, "pkg").getPath(), lib.getPath()};
-                // a profile with a selected set (shader_seen.tsv): only its keys, with their paired pixel shaders, as the Mac's selected build (peanuts-docs/development/android/SHADERS.md "Selected shaders")
-                selected = selection(j);
-                // a split without some of the profile's optional shaders (shader_optional.tsv, splitMatchesProfile): the key list is the map's (or the selection's) other
-                // keys, so vk_android_build.py with DMSH_VK_REQUIRE_ALL=1 neither stops on them nor passes a shader that did not build
-                List<String> absent = j.tryAnyway() || engine.simulated() ? null : ShaderLibs.absentOptional(new File(PackNative.repo(), "games/" + j.titleId()), new File(split, "shader_map.tsv"), j.version());   // PEANUTS: j.version(): also the shaders only another listed version of the game has (ShaderLibs.otherVersionKeys)
-                if (absent == null && !j.tryAnyway() && !engine.simulated()) absent = dev.peanuts.build.RuntimeShaderMap.missingRuntime(   // PEANUTS: translate all file-based shaders before internal runtime capture
-                        new File(PackNative.repo(), "games/" + j.titleId() + "/shader_map.tsv"), new File(split, "shader_map.tsv"));   // PEANUTS
-                if (absent != null) {
-                    if (selected == null) selected = new java.util.ArrayList<>(new java.util.TreeSet<>(ShaderLibs.mapKeys(new File(PackNative.repo(), "games/" + j.titleId() + "/shader_map.tsv"))));
-                    selected.removeAll(absent);
-                    // PEANUTS: the Vulkan builder also expands vertex/pixel pairs from the multi-version profile.
-                    File excluded = new File(od, "absent-shaders.tsv");
-                    Files.write(excluded.toPath(), absent, StandardCharsets.UTF_8);
-                    absentFile = excluded.getPath();
-                    keysFrom = "shader_map.tsv without " + absent.size() + " absent shaders";   // PEANUTS: optional or boot-generated outputs
-                    // PEANUTS begin: a dump of one of the versions the tables are the union of (game.tsv shader_versions): one plain line, in logcat and in the step's log
-                    File prof = new File(PackNative.repo(), "games/" + j.titleId());
-                    java.util.Set<String> theirs = ShaderLibs.otherVersionKeys(prof, j.version());
-                    theirs.retainAll(absent);
-                    if (!theirs.isEmpty()) {
-                        String line = ShaderLibs.otherVersionsLine(theirs.size(), ShaderLibs.mapKeys(new File(prof, "shader_map.tsv")).size(), ShaderLibs.otherVersions(prof, j.version()), j.version());
-                        Log.i(TAG, "shaders: " + line);
-                        otherVersionsNote = line;
-                        keysFrom = "shader_map.tsv without " + absent.size() + " shaders of other versions of the game";
-                    }
-                    // PEANUTS end
-                }
-                // PEANUTS: an all-run-time profile's first pass (RuntimeShaderMap.allRuntime): every key validated absent, an empty library (vk_android_delta.py package_keys), then the capture
-                if (selected != null && selected.isEmpty() && !(absent != null && allRuntime(j))) return "the profile's " + ShaderLibs.SELECTED + " names none of the shaders of its shader_map.tsv";
-                // a split that kept the code of another selection (DM_SPLIT_SELECTED below; an older app's set): split again
-                if (!splitHolds(split, selected)) {
-                    if (checking) return "the split holds another selection";   // PEANUTS: the check changes nothing of the job (checkKept)
-                    Outputs.delete(split);
-                    j.stepState("split", "pending");
-                    return "interrupted";
-                }
-                if (selected != null) {
-                    String[] a = java.util.Arrays.copyOf(argv, argv.length + selected.size());
-                    for (int k = 0; k < selected.size(); k++) a[argv.length + k] = selected.get(k);
-                    argv = a;
-                }
-                // PEANUTS begin: the full check: the same tool, arguments and environment, with --check first (shader_reuse.py full_check)
-                if (checking) {
-                    String[] a = new String[argv.length + 1];
-                    a[0] = "--check";
-                    System.arraycopy(argv, 0, a, 1, argv.length);
-                    argv = a;
-                }
-                // PEANUTS end
-                break;
-            }
-            case "pack": {
-                // the code and the library it takes may have gone since their steps were recorded done (the pack folder went with an uninstalled app, BananaNative
-                // issue #3): those steps run again first, instead of pack_android.py --keep-code stopping at a missing module
-                List<String> gone = dropMissing(j, "before the pack step");
-                if (!gone.isEmpty()) {
-                    for (String g : gone) if (ranNow.contains(g)) {   // made in this very run and gone already: something else deletes it, a rerun would loop
-                        String why = "the " + g + " step's outputs are gone right after it finished (pack folder " + pack + ")";
-                        failure = new PrepareText.Failure(Job.STEP_TEXT[i] + " stopped. Some of the build's files for " + j.name() + " went missing. Tap Retry.", why, PrepareText.FIX_RETRY);   // PEANUTS: build text in the player's words (0.1.8)
-                        return why;
-                    }
-                    return "interrupted";   // work() sets this step pending and goes on with the first step not done
-                }
-                tool = "scripts/pack_android.py";
-                argv = new String[] {dump.getPath(), "--version", v, "--out", pack.getPath(), "--shader-cache", j.shaderCache().getPath(), "--keep-code", "-j", "1", "--in-process",
-                        "--made-by", "app " + BuildConfig.VERSION_NAME};   // the pack's own marker: the launcher updates its code by itself when only the tools change (Ondevice.ownPack)
-                if (j.program() > 0) { argv = java.util.Arrays.copyOf(argv, argv.length + 2); argv[argv.length - 2] = "--program"; argv[argv.length - 1] = String.valueOf(j.program()); }   // PEANUTS
-                // PEANUTS begin: a build with code mods packs with the same extra argv as its rewrite step (Job.modArgs): pack.tsv's modules row is then the
-                // variant's (the host loads the modules that row names, main.c pack_modules), where it listed the game's own and the added module of
-                // Luminescent Platinum for Pokemon Brilliant Diamond (subsdk1, rewritten and in the pack) was never loaded. --keep-code rewrites nothing
-                String packModArgs = j.modArgs();
-                if (!packModArgs.isEmpty()) {
-                    String[] extra = packModArgs.split("\n");
-                    String[] withMods = java.util.Arrays.copyOf(argv, argv.length + extra.length);
-                    System.arraycopy(extra, 0, withMods, argv.length, extra.length);
-                    argv = withMods;
-                }
-                // PEANUTS end
-                break;
-            }
-            default:
-                return "unknown step " + s;
+        PackStepArgBuilder.Plan plan = PackStepArgBuilder.build(
+                this, j, i, s, od, dump, pack, v, upRomfs, upMain, split, splitTmp, lib,
+                engine.simulated(), checking, ranNow, this::dropMissing);
+        if (plan.earlyReturn != null) {
+            if (plan.failure != null) failure = plan.failure;
+            return plan.earlyReturn;
         }
+        String tool = plan.tool;
+        String[] argv = plan.argv;
+        List<String> selected = plan.selected;
+        String keysFrom = plan.keysFrom;
+        String absentFile = plan.absentFile;
+        String otherVersionsNote = plan.otherVersionsNote;
         File logs = new File(od, "logs");
         logs.mkdirs();
         File log = new File(logs, (checking ? "check" : s) + ".log");   // PEANUTS: the full check's own log (checkKept)
@@ -1372,69 +1229,6 @@ public final class PackService extends Service {
             for (ShaderResults.Failed f : again) b.append("[retry] translating again, it failed before: ").append(f).append('\n');
             if (b.length() > 0) Files.write(log.toPath(), b.toString().getBytes(StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.APPEND);
         }
-        int workers = Math.max(1, Runtime.getRuntime().availableProcessors() - 2);
-        // PEANUTS: worker counts for this phone's memory (BuildMemory): 16 GB keeps CpuCores' count and 4 translator calls, an 8 GB phone 2 and 2, each earlier kill of this
-        // job's process halves them. ondevice/env.txt BUILD_RAM_MB=<mb> stands in for the phone's total memory (a test of the 8 GB plan on a larger phone)
-        String meminfo = BuildMemory.readMeminfo();
-        long ramMb = BuildMemory.meminfoMb(meminfo, "MemTotal"), availMb = BuildMemory.meminfoMb(meminfo, "MemAvailable");
-        File envRam = new File(od, "env.txt");
-        if (envRam.isFile()) for (String l : Files.readAllLines(envRam.toPath(), StandardCharsets.UTF_8)) if (l.startsWith("BUILD_RAM_MB=")) { try { ramMb = Long.parseLong(l.substring(13).trim()); } catch (NumberFormatException e) { /* ignored */ } }
-        final BuildMemory.Plan mem = BuildMemory.plan(ramMb, availMb, j.memLevel(), engine.simulated() ? 4 : CpuCores.shaderWorkers());
-        final int shaderWorkers = mem.workers;
-        workers = Math.min(workers, Math.max(1, mem.workers * 2));
-        stepLog(j, s + ": " + mem.why);
-        if (j.memLevel() > 0 && (s.equals("split") || s.equals("shaders"))) j.stepNote(s, "slower this time, to use less memory");
-        PackEngine.setenv("DM_GAME", j.titleId());
-        PackEngine.setenv("DM_REWRITE_J", "1");
-        PackEngine.setenv("NX_PACK_JOBS", String.valueOf(workers));
-        // PEANUTS: the split's J is its process pool, one worker per fast core (CpuCores), the workers nxpack_worker (engine/peanuts/pack_worker, unpacked with the Python home) run
-        // through the linker (an app may not execute a file of its own storage) with the APK's libpython3.14.so on their library path: shader_split.py DM_SPLIT_WORKER, split_pool.py.
-        // J=1 in env.txt puts the scan back in this process
-        String pyLib = engine.simulated() ? null : ((dalvik.system.BaseDexClassLoader) getClassLoader()).findLibrary("python3.14");   // PEANUTS: …/base.apk!/lib/arm64-v8a/libpython3.14.so
-        PackEngine.setenv("J", s.equals("split") ? String.valueOf(pyLib == null ? 1 : shaderWorkers) : String.valueOf(workers));   // PEANUTS
-        if (s.equals("split")) Log.i(TAG, "split workers: libpython " + pyLib + ", J " + (pyLib == null ? 1 : shaderWorkers));   // PEANUTS
-        PackEngine.setenv("DM_SPLIT_WORKER", pyLib == null ? "" : "/system/bin/linker64 " + new File(PackNative.repo().getParentFile(), "python/bin/nxpack_worker").getPath());   // PEANUTS
-        PackEngine.setenv("PN_REWRITE_J", String.valueOf(pyLib == null ? 1 : mem.workers));   // PEANUTS: the rewrite's module in that worker, its x18 and spin phases on this many fast cores (pack_android.py pn_rewrite_worker, issue #120)
-        PackEngine.setenv("LD_LIBRARY_PATH", pyLib == null ? "" : new File(pyLib).getParent());   // PEANUTS: read by the workers' linker only (this process's read it at its start)
-        PackEngine.setenv("DM_SPLIT_RESUME", splitScan.getPath());   // the split's kept scan results (only shader_split.py reads it)
-        // a profile with a selected set: the split keeps the code of only those shaders (and their pixel shaders), as the shaders step builds only them; a full
-        // package of Pokopia held 4.3 GB and its scan ran out of memory (peanuts-docs/reference/memory.md, A shader split that keeps every shader's code in memory)
-        PackEngine.setenv("DM_SPLIT_SELECTED", s.equals("split") && selection(j) != null ? "1" : "0");
-        // the split reads only the files the profile's shader_map.tsv names when the dump's build is the profile's, and keeps that result only when its tables are the
-        // profile's; otherwise it scans every file (peanuts-docs/development/android/SHADERS.md, Targeted split)
-        PackEngine.setenv("DM_SPLIT_TARGETED", "1");
-        // PEANUTS: an Unreal game's shader code archives are decoded by the split itself (ue_ondevice.py; the Mac's NSP script did it before the split): into the app's own storage,
-        // Oodle-compressed shaders by the game's own decoder in this title's host library, loaded by a worker process (the probe on the Thor: Octopath Traveler 0, main+0x4f77e10)
-        PackEngine.setenv("DM_UE_DECODE", j.ueShaders(this).getPath());
-        PackEngine.setenv("DM_UE_HOST", pyLib == null ? "" : "/system/bin/linker64 " + new File(PackNative.repo().getParentFile(), "python/bin/nxpack_worker").getPath());
-        // PEANUTS: -PnxGenericHost=true ships one libnxhost.so for every title, not libnxhost_<title ID>.so; the worker process
-        // (DM_UE_HOST) goes through the same host_preload() that loads the profile, so it needs DM_PROFILE_PATH/DM_PROFILE_SEED too, inherited from this process' env
-        PackEngine.setenv("DM_UE_HOST_LIB", BuildConfig.NX_GENERIC_HOST ? "libnxhost.so" : "libnxhost_" + j.titleId() + ".so");
-        for (String kv : dev.peanuts.build.GenericProfile.envLines(this, j.titleId())) {
-            int eq = kv.indexOf('='); PackEngine.setenv(kv.substring(0, eq), kv.substring(eq + 1));
-        }
-        PackEngine.setenv("DM_UE_MODULES", pack.getPath());
-        PackEngine.setenv("PN_REWRITE_BESIDE_DONE", beside != null ? RewriteBeside.doneFile(besidePid(j)).getPath() : "");   // PEANUTS: the split waits on it before the game's own decoder needs the rewritten modules (rewrite_wait.py, #120)
-        // PEANUTS begin: the split decodes Oodle streams with the open-source ooz decoder (libunoodle.so from third_party/ooz, GPL-3.0-or-later, in a worker process of
-        // DM_UE_HOST's command, as the game's decoder is), which needs no rewritten modules, so it does not wait for the rewrite beside it. Its output counts only when the
-        // split's tables are the profile's; otherwise the split runs again with the game's own decoder, waiting for the rewrite as before (packer/ooz_split.py, #120).
-        // Empty without the library in the APK or without the worker; env.txt DM_OODLE_OOZ_LIB= (empty) forces the game's own decoder
-        String ooz = pyLib == null ? null : ((dalvik.system.BaseDexClassLoader) getClassLoader()).findLibrary("unoodle");
-        PackEngine.setenv("DM_OODLE_OOZ_LIB", ooz == null ? "" : "libunoodle.so");
-        // direct NSP/XCI RomFS (engine/peanuts/nsp_romfs.py via libnximport.so + prod.keys)
-        String nxImp = pyLib == null ? null : ((dalvik.system.BaseDexClassLoader) getClassLoader()).findLibrary("nximport");
-        PackEngine.setenv("DM_NXIMPORT_LIB", nxImp == null ? "" : "libnximport.so");
-        File nxKeys = dev.peanuts.PeanutsPrefs.keysFile(this);
-        PackEngine.setenv("DM_NX_KEYS", nxKeys.isFile() ? nxKeys.getPath() : "");
-        if (nxKeys.isFile()) dev.peanuts.build.NspDirect.setKeysPath(nxKeys.getPath());
-        // PEANUTS end
-        PackEngine.setenv("DM_SPLIT_DIRECT", "1");   // a targeted file whose map sources name their containers (#BNSH@ / #BAHS@ / #IDRK@ offsets) is read at those containers only, not whole // PEANUTS
-        PackEngine.setenv("DM_PACKER_COMMIT", BuildConfig.NX_COMMIT);   // pack.tsv's packer: no repository on the phone to ask
-        PackEngine.setenv("NX_PACK_WORK", od.getPath());
-        PackEngine.setenv("NX_PACK_VERSION", v);
-        PackEngine.setenv("TMPDIR", getCacheDir().getPath());
-        // A .nup used where it is (PickedNup): the tools read its stand-in path through a descriptor this process holds (packer/nup.py, DM_NUP_FD=<fd>:<path>);
-        // empty for any other dump
         String nupFd = "";
         if (Nup.picked(dump)) {
             try {
@@ -1444,35 +1238,14 @@ public final class PackService extends Service {
                 return e.getMessage();
             }
         }
-        PackEngine.setenv("DM_NUP_FD", nupFd);
-        // vk_android_build.py: the per-shader results (kept until the job is done: a rerun resumes from them), the translator and SPIRV-Tools from the APK's lib/
-        // (bare names: the linker finds them in the APK, as System.loadLibrary does; ctypes loads them in this process)
-        PackEngine.setenv("DMSH_VK_ABSENT_FILE", absentFile);   // PEANUTS: reset for every step and retry
-        PackEngine.setenv("DMSH_VK_RESULTS", xlate.getPath());
-        // the delta update: entries of the pack's older libraries that the profile's manifest has unchanged are kept, only the rest translated (peanuts-docs/development/android/SHADERS.md#delta-updates)
-        PackEngine.setenv("DMSH_VK_DELTA_FROM", new File(pack, "shaders").getPath());
-        PackEngine.setenv("PN_REUSE_DIR", new File(getNoBackupFilesDir(), "reuse/" + j.titleId()).getPath());   // PEANUTS: the records of shader_reuse.py and rewrite_reuse.py (and the profile copy), kept across jobs (issue #120)
-        PackEngine.setenv("XLATE", "libdmsh_xlate.so");
-        PackEngine.setenv("SPIRV_VAL", "libSPIRV-Tools-shared.so");
-        // a library without every shader is a failed step, never a finished one; with Try anyway (the player's choice, warned that parts may not show) it is written
-        PackEngine.setenv("DMSH_VK_REQUIRE_ALL", j.tryAnyway() ? "0" : "1");
-        PackEngine.setenv("DMSH_VK_ZSTD_LEVEL", "3");   // PEANUTS: the library's modules at zstd 3 (level 19 was half of the shaders step; level 6 was still 24 % of the shader workers' CPU on an AYN Thor, 2026-11-28 profile: the phone's _zstd is far slower than a PC's); about 3x faster than 6 for a library about 5 % larger, the same SPIR-V (vk_android_build.py ZSTD_LEVEL)
-        PackEngine.setenv("DMSH_VK_XLATE_J", String.valueOf(Math.min(mem.xlate, 4)));   // PEANUTS: BuildMemory (was 2, then Prepare's env.txt line 4)
-        //       // two translator calls at once: more threads of one process add little on the phone (android/ONDEVICE.md, The translator on the phone); the env file below can change it
-        // worker interpreters (sub-interpreters of this process, each with its own GIL: the Python half no longer runs on one core), one a big or mid core, at most 4
-        // (CpuCores; peanuts-docs/development/android/SHADERS.md#build); the library is the same for any count. J above is then the threads of all the workers together
-        PackEngine.setenv("DMSH_VK_PROCS", String.valueOf(shaderWorkers));   // PEANUTS
-        // PEANUTS: worker processes instead (the split's nxpack_worker through the linker, LD_LIBRARY_PATH above; each loads libdmsh_xlate.so and SPIRV-Tools itself):
-        // the Python half around the translator ran under one GIL, ~0.4 core (vk_android_build.py DMSH_VK_WORKER, split_pool.py). DMSH_VK_WORKERS=1 in env.txt turns them off
-        PackEngine.setenv("DMSH_VK_WORKER", pyLib == null ? "" : "/system/bin/linker64 " + new File(PackNative.repo().getParentFile(), "python/bin/nxpack_worker").getPath());   // PEANUTS
-        PackEngine.setenv("DMSH_VK_WORKERS", String.valueOf(pyLib == null ? 1 : shaderWorkers));   // PEANUTS
-        PackEngine.setenv("PN_HOLD_FILE", holdFile().getPath());   // PEANUTS: the heat pause holds the tool where it is (hold, #803)
-        // Tests: ondevice/env.txt, KEY=VALUE lines, overrides any of the above for the tools (e.g. DMSH_VK_XLATE_J=6 to compare the translator's threads)
-        File envFile = new File(od, "env.txt");
-        if (envFile.isFile()) for (String l : Files.readAllLines(envFile.toPath(), StandardCharsets.UTF_8)) {
-            int eq = l.indexOf('=');
-            if (eq > 0 && !l.startsWith("#")) { PackEngine.setenv(l.substring(0, eq).trim(), capped(l.substring(0, eq).trim(), l.substring(eq + 1).trim(), mem));  /* PEANUTS: an env.txt count never goes over the memory plan */ Files.write(log.toPath(), ("[env.txt] " + l.trim() + "\n").getBytes(StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.APPEND); }
-        }
+        boolean splitSelected = s.equals("split") && PackStepArgBuilder.selection(j, engine.simulated()) != null;
+        String besideDonePath = beside != null ? RewriteBeside.doneFile(besidePid(j)).getPath() : "";
+        PackStepEnv.Prepared envPrep = PackStepEnv.configure(
+                this, j, s, od, pack, splitScan, xlate, v, absentFile, nupFd, besideDonePath,
+                holdFile(), log, engine.simulated(), splitSelected, line -> stepLog(j, line));
+        final BuildMemory.Plan mem = envPrep.mem;
+        final long ramMb = envPrep.ramMb;
+        final String pyLib = envPrep.pyLib;
         if (s.equals("shaders") && !checking) { j.shadersMissing(0, 0); j.shadersFailed(0, 0); }   // the step's own count (Tail), not an earlier run's // PEANUTS: shadersFailed; !checking
         Tail tail = new Tail(j, checking ? "check" : s, log);   // PEANUTS: the check's progress goes to a step of its own, not the done shaders step's
         tail.start();
@@ -1542,54 +1315,18 @@ public final class PackService extends Service {
     private int runSplitWithRustCutover(
             Job j, File dump, String upRomfs, String upMain, File split,
             String tool, String[] argv, File log) throws IOException {
-        boolean hasExtraAddons = false;
-        File splitIn = null;
-        String splitMode = "auto";
-        if (dev.peanuts.build.NspDirect.isDirect(dump)) {
-            hasExtraAddons = !dev.peanuts.build.NspDirect.pythonAocPaths(dump).isEmpty();
-        } else if (Nup.isNup(dump)) {
-            try {
-                if (!Nup.open(dump).of(Nup.ADDON).isEmpty() || !Nup.companions(dump).isEmpty()) {
-                    hasExtraAddons = true;
-                }
-            } catch (IOException ignored) {
-                hasExtraAddons = true;
-            }
-            Nup.Ref romfsRef = Nup.parse(upRomfs);
-            Nup.Ref mainRef = Nup.parse(upMain);
-            if (!hasExtraAddons && romfsRef != null && mainRef != null
-                    && romfsRef.path.equals(mainRef.path)
-                    && java.util.Objects.equals(romfsRef.selector, mainRef.selector)) {
-                splitIn = new File(romfsRef.path);
-                splitMode = romfsRef.selector != null ? "nup:" + romfsRef.selector : "nup";
-            }
-        } else {
-            String[] dlc = new File(dump, "dlc").list();
-            if (dlc != null && dlc.length > 0) {
-                hasExtraAddons = true;
-            } else {
-                File romfsDir = new File(upRomfs);
-                File mainFile = new File(upMain);
-                File romfsRoot = romfsDir.getParentFile();
-                File exefsDir = mainFile.getParentFile();
-                File mainRoot = exefsDir != null ? exefsDir.getParentFile() : null;
-                if (romfsRoot != null && romfsRoot.equals(mainRoot) && romfsDir.isDirectory()) {
-                    splitIn = romfsRoot;
-                    splitMode = "directory";
-                }
-            }
-        }
+        PackRustHelper.SplitInput in = PackRustHelper.resolveSplitInput(dump, upRomfs, upMain);
         final Map<String, String> envSnapshot;
         synchronized (PackEngine.ENV) {
             envSnapshot = new LinkedHashMap<>(PackEngine.ENV);
         }
         RustPackCutover.Outcome outcome = RustPackCutover.trySplit(
                 new RustPackBridge(),
-                splitIn,
+                in.splitIn,
                 split,
-                splitMode,
+                in.splitMode,
                 envSnapshot,
-                hasExtraAddons,
+                in.hasExtraAddons,
                 engine.simulated(),
                 j.tryAnyway(),
                 line -> stepLog(j, line));
@@ -1619,7 +1356,7 @@ public final class PackService extends Service {
             String tool, String[] argv, File log) throws IOException {
         boolean hasModOverlays = !j.modArgs().isEmpty();
         File mainFile = (!Nup.isNup(dump) && j.program() == 0 && upMain != null) ? new File(upMain) : null;
-        boolean requiresPython = requiresPythonRewrite(j, dump, upRomfs, mainFile);
+        boolean requiresPython = PackRustHelper.requiresPythonRewrite(j, dump, upRomfs, mainFile, engine.simulated());
         final Map<String, String> envSnapshot;
         synchronized (PackEngine.ENV) {
             envSnapshot = new LinkedHashMap<>(PackEngine.ENV);
@@ -1637,7 +1374,7 @@ public final class PackService extends Service {
                 line -> stepLog(j, line));
         if (outcome.usedRust) {
             try {
-                writeRustRewriteKey(j.titleId(), mainFile, pack);
+                PackRustHelper.writeRustRewriteKey(j.titleId(), mainFile, pack);
                 stepLog(j, "rewrite: Rust rewriteNso succeeded (module=main, sha256="
                         + outcome.rewriteResult.patchedSha256 + ")");
                 return 0;
@@ -1652,155 +1389,9 @@ public final class PackService extends Service {
         return engine.run(tool, argv, log.getPath());
     }
 
-    private boolean requiresPythonRewrite(Job j, File dump, String upRomfs, File mainFile) {
-        if (engine.simulated() || j.program() > 0 || Nup.isNup(dump) || mainFile == null || !mainFile.isFile()) {
-            return true;
-        }
-        Profile prof = Profile.of(j.titleId());
-        if (prof != null && !prof.variants.isEmpty()) {
-            return true;
-        }
-        File exefsDir = mainFile.getParentFile();
-        String[] siblings = exefsDir != null ? exefsDir.list() : null;
-        if (siblings != null) {
-            for (String name : siblings) {
-                if (!"main".equals(name) && !"main.npdm".equals(name)) {
-                    return true;
-                }
-            }
-        }
-        if (upRomfs != null && hasNrrFiles(new File(upRomfs))) {
-            return true;
-        }
-        try {
-            File repo = PackNative.repo();
-            File profDir = new File(repo, "games/" + j.titleId());
-            if (new File(profDir, "patches.tsv").isFile() || new File(profDir, "patches.py").isFile()) {
-                return true;
-            }
-            File gameTsv = new File(profDir, "game.tsv");
-            if (!gameTsv.isFile()) {
-                return true;
-            }
-            for (String raw : Files.readAllLines(gameTsv.toPath(), StandardCharsets.UTF_8)) {
-                String line = raw.trim();
-                if (line.isEmpty() || line.startsWith("#")) continue;
-                String[] cols = raw.split("\t", -1);
-                if ("variant".equals(cols[0]) || "fps_decouple".equals(cols[0])) {
-                    return true;
-                }
-                if ("modules".equals(cols[0])) {
-                    for (int k = 1; k < cols.length; k++) {
-                        String m = cols[k].trim();
-                        if (!m.isEmpty() && !"main".equals(m)) return true;
-                    }
-                }
-            }
-            File sdkTsv = new File(repo, "packer/sdk_patches.tsv");
-            if (sdkTsv.isFile() && hasSdkPatchRowsForBuild(sdkTsv, mainFile)) {
-                return true;
-            }
-            return false;
-        } catch (IOException | RuntimeException | UnsatisfiedLinkError e) {
-            return true;
-        }
-    }
-
-    private static boolean hasNrrFiles(File dir) {
-        if (dir == null || !dir.isDirectory()) return false;
-        File[] kids = dir.listFiles();
-        if (kids == null) return false;
-        for (File k : kids) {
-            if (k.isDirectory()) {
-                if (hasNrrFiles(k)) return true;
-            } else if (k.getName().endsWith(".nrr")) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean hasSdkPatchRowsForBuild(File sdkTsv, File mainFile) throws IOException {
-        byte[] head = new byte[0x60];
-        try (java.io.InputStream in = Files.newInputStream(mainFile.toPath())) {
-            int off = 0;
-            while (off < head.length) {
-                int n = in.read(head, off, head.length - off);
-                if (n < 0) break;
-                off += n;
-            }
-            if (off < 0x50) return true;
-        }
-        String buildId = RewriteKey.buildId(head);
-        if (buildId == null) return true;
-        for (String line : Files.readAllLines(sdkTsv.toPath(), StandardCharsets.UTF_8)) {
-            if (line.isEmpty() || line.startsWith("#")) continue;
-            String[] cols = line.split("\t", -1);
-            if (("cut".equals(cols[0]) || "keep".equals(cols[0])) && cols.length > 1 && buildId.equals(cols[1].trim())) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static void writeRustRewriteKey(String titleId, File mainFile, File pack) throws IOException {
-        File repo = PackNative.repo();
-        Map<String, byte[]> tools = new java.util.HashMap<>();
-        File packerDir = new File(repo, "packer");
-        File[] packerFiles = packerDir.listFiles();
-        if (packerFiles != null) {
-            for (File f : packerFiles) {
-                if (f.isFile()) tools.put("packer/" + f.getName(), Files.readAllBytes(f.toPath()));
-            }
-        }
-        File equivDir = new File(packerDir, "rewriter_equiv");
-        File[] equivFiles = equivDir.listFiles();
-        if (equivFiles != null) {
-            for (File f : equivFiles) {
-                if (f.isFile()) tools.put(RewriteKey.EQUIV + f.getName(), Files.readAllBytes(f.toPath()));
-            }
-        }
-        String gd = "games/" + titleId + "/";
-        File gameDir = new File(repo, gd);
-        for (String name : new String[] {"game.tsv", "patches.py", "patches.tsv"}) {
-            File f = new File(gameDir, name);
-            if (f.isFile()) tools.put(gd + name, Files.readAllBytes(f.toPath()));
-        }
-        List<String> keys = RewriteKey.keys(
-                tools,
-                BuildConfig.NX_REWRITER.split(" "),
-                gd,
-                "main",
-                h -> {
-                    byte[] buf = new byte[65536];
-                    try (java.io.InputStream in = Files.newInputStream(mainFile.toPath())) {
-                        int n;
-                        while ((n = in.read(buf)) > 0) h.update(buf, 0, n);
-                    }
-                },
-                null);
-        if (keys.isEmpty()) throw new IOException("RewriteKey returned no keys");
-        if (!pack.isDirectory() && !pack.mkdirs()) throw new IOException("cannot create pack directory " + pack);
-        File tmp = new File(pack, "main.android.key.tmp");
-        File dst = new File(pack, "main.android.key");
-        Files.write(tmp.toPath(), (keys.get(0) + "\n").getBytes(StandardCharsets.UTF_8));
-        Files.move(tmp.toPath(), dst.toPath(),
-                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-    }
-
-    /** Quietly checks whether Rust `split` output satisfies the profile's `shader_map.tsv` without mutating `failure`. */
+    /** Quietly checks whether Rust split output satisfies the profile's shader_map.tsv without mutating failure. */
     private boolean splitOutputMatchesProfile(Job j, File split) {
-        try {
-            File want = new File(PackNative.repo(), "games/" + j.titleId() + "/shader_map.tsv");
-            if (!want.isFile()) return true;
-            File have = new File(split, "shader_map.tsv");
-            if (tableRows(Files.readAllBytes(want.toPath())).equals(tableRows(Files.readAllBytes(have.toPath())))) return true;
-            if (ShaderLibs.absentOptional(want.getParentFile(), have, j.version()) != null) return true;
-            return dev.peanuts.build.RuntimeShaderMap.missingRuntime(want, have) != null;
-        } catch (IOException | RuntimeException | UnsatisfiedLinkError e) {
-            return false;
-        }
+        return PackSplitValidator.splitOutputMatchesProfile(j, split);
     }
 
     /** The steps that finished in this run of the job (work()): a step whose outputs are already gone again is not run a third time */
@@ -1812,7 +1403,7 @@ public final class PackService extends Service {
     private boolean besideFailed;   // joinBeside saw a code other than 0: besideFailed(j, step) asks once
     // PEANUTS end
 
-    /** Job.dropMissing with a line in the step's log for each step that runs again; → those steps */
+    /** Job.dropMissing with a line in the step's log for each step that runs again; -> those steps */
     private List<String> dropMissing(Job j, String when) {
         File cache = j.shaderCache();   // before the check: a library the pack held that went is no longer the job's
         List<String> gone = j.dropMissing();
@@ -1827,254 +1418,11 @@ public final class PackService extends Service {
         return gone;
     }
 
-    /** The profile's selected shader keys (ShaderLibs.selection), null when it has no selected set (or the engine is simulated: no repository) */
-    private List<String> selection(Job j) throws IOException {
-        if (engine.simulated()) return null;
-        return ShaderLibs.selection(new File(PackNative.repo(), "games/" + j.titleId()));
-    }
+    /** The files the last split left out and why (delegated to PackSplitValidator). */
+    static List<String> splitSkipped(File log) { return PackSplitValidator.splitSkipped(log); }
 
-    /**
-     * null when the split found the shaders the app's profile lists (its shader_map.tsv byte for byte, as a Mac split of the same dump does), else what to do.
-     * vk_android_build.py builds the keys of the profile's map from the split's package: another map means a dump with other shaders (modified, or incomplete).
-     */
-    private static java.util.List<String> tableRows(byte[] b) {   // PEANUTS: a table's rows without its comment lines
-        java.util.List<String> out = new java.util.ArrayList<>();
-        for (String l : new String(b, StandardCharsets.UTF_8).split("\n")) if (!l.startsWith("#")) out.add(l);
-        return out;
-    }
-
-    private String splitMatchesProfile(Job j, File split) {
-        if (engine.simulated()) return null;
-        File have = new File(split, "shader_map.tsv");
-        try {
-            File want = new File(PackNative.repo(), "games/" + j.titleId() + "/shader_map.tsv");
-            if (!want.isFile() && dev.peanuts.build.PnkStore.installedMeta(this, j.titleId()) != null) return null;
-            if (tableRows(Files.readAllBytes(want.toPath())).equals(tableRows(Files.readAllBytes(have.toPath())))) return null;   // PEANUTS: without the comment lines (shader_split.py tables_data, upstream's since Banana Native v0.3.22; table_rows before: the header prose changed with the tool's wording on 2026-10-28, and 86 profiles carry the older prose)
-            if (ShaderLibs.absentOptional(want.getParentFile(), have, j.version()) != null) return null;   // a registered build that lacks only the profile's optional shaders (the shaders step leaves them out); PEANUTS: j.version(): or only what another listed version of the game has, checked before any message below
-            if (dev.peanuts.build.RuntimeShaderMap.missingRuntime(want, have) != null) return null;   // PEANUTS: boot-generated shaders are completed by Build, not missing DLC
-        } catch (IOException | RuntimeException | UnsatisfiedLinkError e) {
-            // the app's own list is missing (work() refuses a game this APK does not include, so this is an app built without the profile's tables) or the split's
-            String why = "cannot compare the dump's shaders with the app's list: " + e.getMessage();
-            failure = new PrepareText.Failure("The app could not compare the shaders in your game files with its list for " + j.name() + ". " + PrepareText.RETRY_SHARE,   // PEANUTS: build text in the player's words (0.1.8)
-                    why, PrepareText.FIX_RETRY);
-            return why;
-        }
-        Lack lack = lack(j, have);   // PEANUTS: what the split lacks and whether the dump has those files, read before the split's tables go
-        try {
-            Outputs.delete(split);   // a Retry splits again, from the start
-        } catch (IOException e) {
-            Log.w(TAG, "split: " + e.getMessage());   // its step is pending: the next run's Outputs.begin tries again
-        }
-        Job.deleteTree(j.splitScan(this));
-        j.stepState("split", "pending");
-        String log = "Log: " + new File(new File(j.dir(), "logs"), "split.log");
-        String unread = splitUnread(j);   // PEANUTS: the files the split left out, before anything says the dump lacks shaders
-        if (unread != null) return unread;
-        // PEANUTS begin: say how many shaders are missing and name one; when every one of them comes from a file the import does not have, the import has no
-        // add-on content and the tables are of this one version, DLC that was not imported is named as one possible reason (ShaderLibs.addonCase, the rule of
-        // scripts/pack_android.py lacking_shaders); an import that could not be asked gets the old words and the DLC as a possible reason
-        String logVer = Profile.versionName(j.version()), ver = Profile.shownVersion(j.titleId(), j.version());   // ver: the player's words for the card ("" when game.tsv names none)
-        String differs = "The shaders found in the game files (split " + have.getName() + ") differ from the app's list for this game (games/" + j.titleId() + "/shader_map.tsv)";
-        if (lack == null) {
-            failure = PrepareText.shadersDifferUnread(j.name(), ver, differs + ".\n" + log);
-            return "the dump's shaders are not the ones this app knows for " + j.name() + " (" + logVer + ", " + have.getName() + " differs). The dump may be incomplete or "
-                    + "modified: dump the game again, then Retry. When the game has add-on content (DLC), it may not have been part of the import";
-        }
-        // PEANUTS: said only when nothing else is known to explain the missing shaders. With a union of versions (shader_versions), or a dump of a version the
-        // tables were not made from, a missing file is more likely another version's; a missing shader whose file is there differs for another reason. No game
-        // is known that needs this message: the case it was written for was another version's shaders, not DLC
-        if (ShaderLibs.addonCase(lack.missing, lack.absent, lack.addons, lack.versions, j.version())) {
-            boolean nup = Nup.isNup(j.dump());
-            failure = PrepareText.addonNotImported(j.name(), lack.absent, lack.total, lack.absentFile, nup, differs + ": " + lack.missing + " of its " + lack.total
-                    + " shaders are missing, all of them from files that are not in " + j.dump() + " (" + lack.absentFile + "), which has no add-on content.\n" + log);
-            String what = nup ? "import" : "dump";
-            return "the dump's shaders lack " + lack.absent + " of the " + lack.total + " this app knows for " + j.name() + " (" + logVer + "): all of them come from files the "
-                    + what + " does not have (e.g. " + lack.absentFile + "), and it has no add-on content. The " + what + " is incomplete; one possible reason is that the game's "
-                    + "add-on content (DLC) was not part of the " + what + ". If you have DLC for this game: " + (nup ? "set the DLC folder in Settings, then Import again in the "
-                    + "game's sheet (" + j.dump() + " is made again)" : "dump the game again with its DLC, then Retry") + ". Try anyway builds without them";
-        }
-        if (lack.missing > 0) {
-            String from = lack.file.isEmpty() ? "" : " from " + lack.file;
-            failure = PrepareText.shadersDiffer(j.name(), ver, lack.missing, lack.total, lack.file.isEmpty() ? lack.key : lack.file, differs + ": " + lack.missing + " of its "
-                    + lack.total + " shaders are missing (" + lack.key + from + "; " + lack.absent + " from files that are not in the dump, which has " + lack.addons
-                    + " add-on content package(s)).\n" + log);
-            return "the dump's shaders are not the ones this app knows for " + j.name() + " (" + logVer + ", " + have.getName() + " differs: " + lack.missing + " of "
-                    + lack.total + " missing, e.g. " + lack.key + from + "). The dump may be incomplete or modified: dump the game again, then Retry";
-        }
-        // PEANUTS end
-        failure = PrepareText.shadersDiffer(j.name(), ver, differs + ".\n" + log);
-        return "the dump's shaders are not the ones this app knows for " + j.name() + " (" + Profile.versionName(j.version()) + ", " + have.getName()
-                + " differs). The dump may be incomplete or modified: dump the game again, then Retry";
-    }
-
-    // PEANUTS begin: a profile whose every shader is a GLSLC run-time capture (RuntimeShaderMap.allRuntime); false when its map does not read
-    private boolean allRuntime(Job j) {
-        try {
-            return dev.peanuts.build.RuntimeShaderMap.allRuntime(new File(PackNative.repo(), "games/" + j.titleId() + "/shader_map.tsv"));
-        } catch (IOException | RuntimeException e) {
-            return false;
-        }
-    }
-    // PEANUTS end
-
-    // PEANUTS begin: a split that read no shader
-    /** null when the split's map has a shader, or the profile says the game has none (ShaderLibs.noNvnShaders); else why the job stops, with the split taken away so
-     *  that a Retry (or the next app version) splits again */
-    private String emptySplit(Job j, File split) {
-        if (engine.simulated()) return null;
-        try {
-            if (!ShaderLibs.mapKeys(new File(split, "shader_map.tsv")).isEmpty() || ShaderLibs.noNvnShaders(new File(PackNative.repo(), "games/" + j.titleId()))) return null;
-            if (allRuntime(j)) return null;   // every shader of the profile is a run-time capture: none in the game files before Build's capture boot (RuntimeShaders)
-        } catch (IOException | RuntimeException | UnsatisfiedLinkError e) {
-            return null;   // the split's map does not read: splitMatchesProfile says so
-        }
-        try {
-            Outputs.delete(split);
-        } catch (IOException e) {
-            Log.w(TAG, "split: " + e.getMessage());
-        }
-        Job.deleteTree(j.splitScan(this));
-        j.stepState("split", "pending");
-        String unread = splitUnread(j);   // PEANUTS: no shader because the files could not be read (the rewrite beside failed, a decoder, memory): say that, not "dump again"
-        if (unread != null) return unread;
-        failure = PrepareText.noShadersRead(j.name(), "No shader was found in " + j.dump() + ": the build would have an empty shader library. A game that draws "
-                + "through the Vulkan or OpenGL layer says \"no NVN shaders\" in its profile's shader_note (games/" + j.titleId() + "/game.tsv).\nLog: "
-                + new File(new File(j.dir(), "logs"), "split.log"));
-        return "the split read no shader from the dump of " + j.name() + ": the pack would have an empty shader library and the game could not draw. The dump is "
-                + "incomplete, or this app version does not read this game's shaders yet";
-    }
-    // PEANUTS end
-
-    // PEANUTS begin: the evidence for splitMatchesProfile's message (ShaderLibs.missingSources, the dump's own file list and its add-on packages)
-    /** What a split lacks of the profile's map: missing of total keys (key, file: the first one and its RomFS path, "" when it has none), absent of them from files the
-     *  dump's RomFS does not have (absentFile: one), and how many add-on packages (DLC) the dump holds */
-    private static final class Lack {
-        int missing, total, absent, addons;   // missing: beyond what a dump of this version may lack (ShaderLibs.mayLack), as the PC counts them
-        List<String> versions;   // the versions the profile's tables are the union of (game.tsv shader_versions)
-        String key = "", file = "", absentFile = "";
-    }
-
-    /** null when the tables or the dump cannot be read (the caller then says only what it knows) */
-    private static Lack lack(Job j, File splitMap) {
-        try {
-            File want = new File(PackNative.repo(), "games/" + j.titleId() + "/shader_map.tsv");
-            Lack l = new Lack();
-            l.total = ShaderLibs.mapKeys(want).size();
-            l.versions = ShaderLibs.shaderVersions(want.getParentFile());
-            java.util.Set<String> may = ShaderLibs.mayLack(want.getParentFile(), j.version());
-            java.util.Map<String, Boolean> there = new java.util.HashMap<>();   // each file is looked up once
-            for (java.util.Map.Entry<String, String> e : ShaderLibs.missingSources(want, splitMap).entrySet()) {
-                String f = e.getValue();
-                if (may.contains(e.getKey())) continue;
-                if (l.missing++ == 0) { l.key = e.getKey(); l.file = f; }
-                if (f.isEmpty()) continue;
-                Boolean has = there.get(f);
-                if (has == null) there.put(f, has = there.size() >= 512 || inRomfs(j.dump(), j.version(), f));   // a dump of another build lacks thousands: the rest count as there
-                if (!has && l.absent++ == 0) l.absentFile = f;
-            }
-            File dump = j.dump();
-            String[] dlc = new File(dump, "dlc").list();
-            l.addons = Nup.isNup(dump) ? Nup.open(dump).of(Nup.ADDON).size()
-                    : dev.peanuts.build.NspDirect.isDirect(dump) ? dev.peanuts.build.NspDirect.read(dump).aoc.size()
-                    : dlc == null ? 0 : dlc.length;
-            return l;
-        } catch (IOException | RuntimeException | UnsatisfiedLinkError e) {
-            Log.w(TAG, "split: what it lacks: " + e);
-            return null;
-        }
-    }
-
-    /** Whether the version's RomFS (the one the split read: DumpCheck.versionPath) has the file a source's path names; the path may go on into a container, so its
-     *  longest part that exists decides: a file is there, a folder (or nothing) is not */
-    private static boolean inRomfs(File dump, long version, String path) throws IOException {
-        String romfs = DumpCheck.versionPath(dump, version, "romfs");
-        boolean direct = dev.peanuts.build.NspDirect.isDirect(dump);
-        Nup n = Nup.isNup(dump) ? Nup.open(dump) : null;
-        Nup.Pkg p = n == null ? null : n.find(Nup.parse(romfs).selector);
-        if (n != null && p == null) throw new IOException(dump.getName() + " has no package for " + romfs);
-        for (String s = path; !s.isEmpty(); s = s.substring(0, s.lastIndexOf('/'))) {
-            if (n != null) { Nup.Node node = n.lookup(p, "romfs" + s); if (node != null) return !node.dir; }
-            else if (direct) { if (dev.peanuts.build.NspDirect.readRomfsFile(romfs, s, 1) != null) return true; }
-            else { File f = new File(romfs + s); if (f.exists()) return f.isFile(); }
-        }
-        return false;
-    }
-    // PEANUTS end
-
-    /**
-     * PEANUTS: the stop when the last split left files out (its "unreadable:" lines, splitSkipped), said for why they were not read: the phone ran out of memory, the
-     * rewrite beside the split failed (so the game's own decoder had no modules: every compressed file goes, and the split can end with no shader at all), the
-     * game's decoder could not unpack them, else a file that may be damaged. Null when the split left nothing out. Sets failure. Used by emptySplit too: a split
-     * that read nothing because its files could not be read is not a dump without shaders
-     */
-    private String splitUnread(Job j) {
-        // a file the split could not read is not the dump's fault when the phone ran out of memory reading it: say what happened (its "unreadable:" lines)
-        List<String> skipped = splitSkipped(new File(new File(j.dir(), "logs"), "split.log"));
-        String mem = null;
-        for (String w : skipped) if (w.contains("MemoryError")) { mem = w; break; }
-        String log = "Log: " + new File(new File(j.dir(), "logs"), "split.log");
-        if (mem != null) {
-            failure = new PrepareText.Failure("The phone ran out of memory while finding the shaders. Close other apps, then tap Retry.", "Left out: " + mem + "\n" + log, PrepareText.FIX_RETRY);
-            return "the phone ran out of memory while finding the shaders in " + mem.replaceFirst(":.*", "") + " (its shaders were left out). Close other apps, then Retry";
-        }
-        // PEANUTS: the rewrite beside the split failed (rewrite_wait.py): the game's own decoder had no modules, so every compressed file went. Before the decoder's
-        // branch, whose words its line would match ("own decoder"): neither the dump's fault nor a format the app cannot unpack
-        String rw = null;
-        for (String w : skipped) if (w.contains("the rewrite beside the split failed")) { rw = w; break; }
-        if (rw != null) {
-            failure = new PrepareText.Failure("Rewriting the game's code stopped, so the app could not unpack the game's compressed files to find its shaders. This is not a fault of your game files. "
-                    + PrepareText.RETRY_SHARE, "Not unpacked: " + String.join("\n", skipped) + "\nLog: " + new File(new File(j.dir(), "logs"), "rewrite.log") + "\n" + log, PrepareText.FIX_RETRY);
-            return "the rewrite beside the split failed, so the game's own decoder could not unpack " + skipped.size() + (skipped.size() == 1 ? " file" : " files") + " of " + j.name()
-                    + " (" + rw + "): see rewrite.log, not the dump's fault";
-        }
-        // PEANUTS begin: files compressed with the game's own decoder that the app could not run are the app's limit, not a damaged dump (Pokemon Legends: Arceus's 678 GFPAK archives)
-        String dec = null;
-        for (String w : skipped) if (w.contains("own decoder") || w.contains("host failed on a")) { dec = w; break; }
-        if (dec != null) {
-            // Retry runs the same decoder on the same files: nothing to offer but the log, for a later app version (2026-11-24: Retry was offered, and the card
-            // ended in the tool's own line, "the game's decoder in the Mac host failed on a 284517 1729136 byte stream; ---- host output ----")
-            failure = new PrepareText.Failure("This game cannot be built on the phone yet. " + (skipped.size() == 1 ? "One of its compressed files uses" : skipped.size() + " of its compressed files use")
-                    + " a format this app version cannot unpack, which is not a fault of your game files. Share the build log so a later version can add it.",
-                    "Not unpacked: " + String.join("\n", skipped) + "\n" + log, PrepareText.FIX_NONE);
-            return "the split could not decode " + skipped.size() + (skipped.size() == 1 ? " compressed file" : " compressed files") + " of " + j.name() + " (" + dec
-                    + "): the app's limit, not the dump's";
-        }
-        // PEANUTS end
-        if (!skipped.isEmpty()) {
-            failure = new PrepareText.Failure("The app could not read " + (skipped.size() == 1 ? "one of the game's files, which may be damaged" : String.format(Locale.getDefault(),
-                    "%,d of the game's files, which may be damaged", skipped.size())) + ". Dump the game again, then tap Retry.", "Not read: " + String.join("\n", skipped) + "\n" + log, PrepareText.FIX_RETRY);
-            return "the split could not read " + skipped.size() + (skipped.size() == 1 ? " file" : " files") + " of the dump (" + skipped.get(0)
-                    + "), so its shaders are not the ones this app knows for " + j.name() + ". The file may be damaged: dump the game again, then Retry";
-        }
-        return null;
-    }
-
-    /** The files the last split left out and why: its "unreadable: <file>: <reason>" lines after the log's last "== " header (shader_split.py); empty when none or no log */
-    static List<String> splitSkipped(File log) {
-        List<String> out = new java.util.ArrayList<>();
-        try {
-            for (String l : Files.readAllLines(log.toPath(), StandardCharsets.UTF_8)) {
-                if (l.startsWith("== ")) out.clear();
-                else if (l.startsWith("unreadable: ")) out.add(l.substring(12).trim());
-            }
-        } catch (IOException | RuntimeException e) {
-            Log.w(TAG, "split log: " + e);
-        }
-        return out;
-    }
-
-    /** Whether the split's package holds the code of every selected shader: a package written with DM_SPLIT_SELECTED lists its keys in pkg/selected.txt; a full one has none */
-    static boolean splitHolds(File split, List<String> selected) {
-        File f = new File(new File(split, "pkg"), "selected.txt");
-        if (!f.isFile()) return true;
-        if (selected == null) return false;
-        try {
-            java.util.Set<String> have = new java.util.HashSet<>(Files.readAllLines(f.toPath(), StandardCharsets.UTF_8));
-            return have.containsAll(selected);
-        } catch (IOException e) {
-            return false;
-        }
-    }
+    /** Whether the split's package holds the code of every selected shader (delegated to PackSplitValidator). */
+    static boolean splitHolds(File split, List<String> selected) { return PackSplitValidator.splitHolds(split, selected); }
 
     /** Reads the step's log as it grows: progress lines into the job, the reason for a failure's message (the last [RED] line, or a traceback's: PrepareText.StopReason) */
     private final class Tail extends Thread {
@@ -2228,54 +1576,13 @@ public final class PackService extends Service {
     }
 
     private Notification note(Job j) {
-        Intent open = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        Notification.Builder b = new Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_peanut_mono).setOnlyAlertOnce(true)
-                .setCategory(Notification.CATEGORY_PROGRESS).setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
-                .setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
-        String name = j == null ? "a game" : j.name();
-        String sim = engine.simulated() ? ", simulated" : "";
-        if (j == null) return b.setContentTitle("Building " + name + sim).setContentText("Starting…").build();
-        if ((checking || checkRunning) && j == job) return b.setContentTitle("Checking " + name + "'s shaders").setContentText(dev.peanuts.build.ReuseCheck.NOTE).setOngoing(true).build();   // PEANUTS: checkKept
-        String state = j.state();
-        int pct = (int) Math.round(j.overall() * 100);
-        int i = j.current();
-        if (state.equals("done")) return b.setContentTitle(name + " is ready to play" + sim).setContentText("Open " + getString(R.string.app_name) + " and tap Play.")   /* PEANUTS: the app's own name */.setAutoCancel(true).build();
-        boolean running = state.equals("running") && worker != null;
-        boolean waiting = state.equals("paused") && worker != null;   // the policy's pause: it goes on by itself
-        b.setContentTitle((running ? "Building " + name : waiting ? "Waiting to build " + name : state.equals("failed") ? "Building " + name + " stopped" : "Paused: " + name) + sim);
-        Intent pause = new Intent(this, PackService.class).setAction(ACTION_PAUSE).putExtra(EXTRA_FROM, "notification");
-        Notification.Action pauseAction = new Notification.Action.Builder(null, "Pause",
-                PendingIntent.getService(this, 1, pause, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)).build();
-        if (waiting) {
-            String why = PrepareText.capital(Job.reasonText(j.reason())) + "." + (j.reasonDetail().isEmpty() ? "" : "\n" + PrepareText.capital(j.reasonDetail()) + ".");   // PEANUTS: build text in the player's words (0.1.8)
-            boolean again = j.canGoOn() && j.hotAgain();   // PEANUTS: repeated heat pauses: Go on anyway first, and why (#803)
-            if (again) why += "\n" + PackPolicy.HOT_AGAIN;   // PEANUTS
-            b.setContentText(again ? PackPolicy.HOT_AGAIN : PrepareText.capital(Job.reasonText(j.reason())) + ".").setStyle(new Notification.BigTextStyle().bigText(j.stepText() + ", " + pct + " %\n" + why))   // PEANUTS: again
-                    .setSubText("Step " + (i + 1) + " of " + Job.STEPS.length + ", " + pct + " %").setOngoing(true);   // PEANUTS: the Pause action after Go on anyway when it comes first
-            Notification.Action goOnAction = null;   // PEANUTS
-            if (j.canGoOn()) {
-                Intent goOn = new Intent(this, PackService.class).setAction(ACTION_GO_ON).putExtra(EXTRA_FROM, "notification");
-                goOnAction = new Notification.Action.Builder(null, "Go on anyway",   // PEANUTS: goOnAction
-                        PendingIntent.getService(this, 3, goOn, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)).build();
-            }
-            // PEANUTS begin: #803
-            if (again) b.addAction(goOnAction).addAction(pauseAction);
-            else { b.addAction(pauseAction); if (goOnAction != null) b.addAction(goOnAction); }
-            // PEANUTS end
-            return b.build();
+        if ((checking || checkRunning) && j == job && j != null) {
+            Intent open = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            Notification.Builder b = new Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_peanut_mono).setOnlyAlertOnce(true)
+                    .setCategory(Notification.CATEGORY_PROGRESS).setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+                    .setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+            if ((checking || checkRunning) && j == job) return b.setContentTitle("Checking " + j.name() + "'s shaders").setContentText(dev.peanuts.build.ReuseCheck.NOTE).setOngoing(true).build();   // PEANUTS: checkKept
         }
-        if (running) {
-            long d = j.stepDone(i), t = j.stepTotal(i);
-            if (t > 1) b.setProgress((int) Math.min(t, Integer.MAX_VALUE), (int) Math.min(d, t), false);
-            else b.setProgress(100, pct, false);
-            b.setContentText(j.stepText() + j.quietText()).setSubText("Step " + (i + 1) + " of " + Job.STEPS.length + ", " + pct + " %").setOngoing(true).addAction(pauseAction);   // PEANUTS: build text in the player's words (0.1.8)
-        } else {
-            String why = state.equals("failed") ? j.failureSummary() : "Paused: " + Job.reasonText(j.reason()) + ".";
-            b.setContentText(j.stepText() + ", " + pct + " %").setStyle(new Notification.BigTextStyle().bigText(j.stepText() + ", " + pct + " %\n" + why)).setOngoing(false);
-            Intent resume = new Intent(this, PackService.class).setAction(ACTION_START).putExtra(EXTRA_JOB, j.file.getPath());
-            b.addAction(new Notification.Action.Builder(null, state.equals("failed") ? "Retry" : "Resume",
-                    PendingIntent.getForegroundService(this, 2, resume, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)).build());
-        }
-        return b.build();
+        return PackNotificationBuilder.buildJobNotification(this, CHANNEL, j, engine.simulated(), worker != null);
     }
 }
