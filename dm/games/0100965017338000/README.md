@@ -4,12 +4,12 @@ Update 2.3.0 (`v458752`), SDK 17.5.9. NintendoWare Bezel Engine 2.9 on NVN, by N
 
 ## Status
 
-- **Plays on Android** at 59.4 fps median (default 60 fps cap, `p50 16.84 ms`, `p95 18.53 ms`, 9 dropped frames across 26,688 frames, 2,015-2,834 MiB footprint, 518-1,045 MiB GPU memory, thermal status 0) through the opening movie, title screen, Party Plaza, Mario Party board, and minigames. On a cold pipeline cache (`DM_VK_PSO_ASYNC=2`), some objects appear briefly black while pipelines compile in the background (1,527 graphics + 35 compute pipelines, 0 failed) before popping in normally.
+- **Plays on Android** at 59.4 fps median (default 60 fps cap, `p50 16.85 ms`, `p95 18.69 ms`, 27 dropped frames across 51,588 frames in a 14.6-minute head-build run, 0 audio underruns, 2,049-2,976 MiB footprint, 519-914 MiB GPU memory, thermal status 0) through the opening movie, title screen, Party Plaza, Mario Party board, and minigames. On a cold pipeline cache (`DM_VK_PSO_ASYNC=2`), some objects appear briefly black while pipelines compile in the background (1,823 graphics + 35 compute pipelines, 0 failed; 1,044 prewarm keys recorded) before popping in normally.
 - **Plays on Mac** (headless, docked): from a fresh save the opening movie with sound, the title, the player count and character setup, the Party Plaza with Toad's tour, the island map, and Mario Party on Mega Wiggler's Tree Party with CPU opponents: the turn-order roll, the dice block, moving on the board, the item shop, the 4-player minigame Snag the Flags (rules, practice and the match), its results, the save and turn 2. 60 fps on the board (frame time p99 about 18 ms), no crash, no `[RED]` line beyond those below. A shorter test than usual, at the user's request: one board, one minigame. Not tested on the iPhone: no IPA was built.
 
 ## Tested on
 
-- **AYN Thor** (Snapdragon 8 Gen 2, Adreno 740, 14.9 GiB RAM, Android 13 SDK 33), `Turnip_Gen8_V39` (`Mesa 27.0.0-devel git-2648b2059f`, driver ID 18, `0x6863063`), default settings: opening movie, title screen, Party Plaza, Mario Party board, and minigame gameplay.
+- **AYN Thor** (Snapdragon 8 Gen 2, Adreno 740, 14.9 GiB RAM, Android 13 SDK 33), `Turnip_Gen8_V39` (`Mesa 27.0.0-devel git-2648b2059f`, driver ID 18, `0x6863063`), default settings: 14.6 min continuous play (51,825 frames, 59.4 fps median, 2,976 MiB peak footprint, 914 MiB peak GPU memory, thermal 0) covering Mario Party board turns and minigames from a fresh pipeline cache, plus an initial 7.6 min run from fresh save through the opening movie, title screen, Party Plaza, board, and minigame.
 - **Mac** (headless, docked): see Status above.
 
 ## Builds
