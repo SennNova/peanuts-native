@@ -8,6 +8,7 @@
 #include "vka.h"
 #include "vka_memu_spv.h"
 #include "../nvn/nvn_mtl.h"
+#include "../nvn/nvn_progsnap.h"   // BindProgram records' program copies
 #include "../nvn/dmsh_chain.h"
 #include "../nvn/dmsh_chain_vk.h"
 #include "game_profile.h"
@@ -33,14 +34,17 @@ static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 // otherwise (a wrong or varying size that cannot be pinned) = one-invocation subgroups too. Mesa Turnip on the Adreno 840 reports 128 lanes (64-128) with fragment and
 // compute pinnable: before this, every stage ran the 64-lane modules at up to 128 lanes (black cave walls in DKB); now fragment and compute are pinned to 64 and the
 // vertex, tessellation and geometry stages run one-lane subgroups, as on Qualcomm's driver (which has none in those stages). DM_VK_SUBGROUP_PIN (restart): 0 = no pinning,
-// 1 = every stage the device lets pin (default), any other value = a VkShaderStageFlags mask of the stages that may pin (0x30: fragment and compute)
+// 1 = every stage the device lets pin (default), any other value = a VkShaderStageFlags mask of the stages that may pin (0x30: fragment and compute).
+// PEANUTS: default 0 on VK_DRIVER_ID_QUALCOMM_PROPRIETARY. Its compiler crashes making some pinned compute pipelines with subgroup operations: Little Nightmares II on the
+// Snapdragon 8 Gen 3's 512.762 (compute 64-128, pinnable) stopped at start, 3 runs of 3, in libllvm-qgl.so (SIGSEGV, read of 0x48); unpinned (a varying size, so those
+// shaders run as one-invocation subgroups) it played from the title into the first level. A device whose size is fixed at the library's runs them as built either way
 static uint32_t g_sg_pin[8]; static uint8_t g_sg_one[8];   // by DMSH_VK_STAGE_*
 static const uint32_t g_stage_bit[8] = {VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT, VK_SHADER_STAGE_GEOMETRY_BIT,
                                         VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_STAGE_TASK_BIT_EXT, VK_SHADER_STAGE_MESH_BIT_EXT};
 static void sg_plan(unsigned sg) {
     static const char *const nm[8] = {"vertex", "tess control", "tess evaluation", "geometry", "fragment", "compute", "task", "mesh"};
 #define SG_OK(n) (sg == 64 ? ((n) == 32 || (n) == 64) : (n) == sg)
-    unsigned pin = 0; int pm = VKA_ENV("DM_VK_SUBGROUP_PIN", 1); uint32_t pin_stages = pm == 1 ? V.subgroup_req_stages : V.subgroup_req_stages & (uint32_t)pm;
+    unsigned pin = 0; int pm = VKA_ENV("DM_VK_SUBGROUP_PIN", V.driver_id != VK_DRIVER_ID_QUALCOMM_PROPRIETARY); uint32_t pin_stages = pm == 1 ? V.subgroup_req_stages : V.subgroup_req_stages & (uint32_t)pm;   // PEANUTS: pm 0 on Qualcomm's driver
     if (V.subgroup_min != V.subgroup_max && pin_stages)
         for (unsigned c = sg; c >= 32 && !pin; c /= 2) if (SG_OK(c) && c >= V.subgroup_min && c <= V.subgroup_max) pin = c;
     // Turnip's geometry stage computes subgroup operations wrong at a pinned 64 (T30, Mesa 26.3: DKB's terrain culling GS 5d537f7630ec3671 left the cave walls black; one-lane
@@ -292,6 +296,36 @@ void vka_shader_pfb_hook(void) {
     g_csm_next = vk.vkCreateShaderModule; vk.vkCreateShaderModule = csm_pfb;
     g_dsm_next = vk.vkDestroyShaderModule; vk.vkDestroyShaderModule = dsm_pfb;
 }
+// PEANUTS begin: modules whose 64-bit integers only carry buffer addresses made without them on a device without shaderInt64 (vka_spvpatch.c vka_spv_lower_addr64;
+// peanuts-docs/reference/shaders.md "Shaders with 64-bit integers on a driver without shaderInt64"). Under the pool-reads hook, so it sees the module that hook
+// makes; a module the rewrite refuses goes to the driver as it is (logged for the first few)
+static PFN_vkCreateShaderModule g_addr64_chain; static _Atomic uint64_t g_addr64_made, g_addr64_kept; static const char *g_addr64_reason = "";
+static VkResult VKAPI_CALL csm_addr64(VkDevice d, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *m) {
+    if (!ci || !ci->pCode || ci->codeSize < 20) return g_addr64_chain(d, ci, a, m);
+    vka_addr64_res lr;
+    uint32_t *o = vka_spv_lower_addr64(&lr, ci->pCode, ci->codeSize / 4);
+    if (!o) {
+        if (lr.why[0] && atomic_fetch_add(&g_addr64_kept, 1) < 4) VRED("64-bit integers: a module kept them (%s); rewrite on because %s, so the driver may refuse it", lr.why, g_addr64_reason);
+        return g_addr64_chain(d, ci, a, m);
+    }
+    VkShaderModuleCreateInfo c2 = *ci; c2.codeSize = lr.nwords * 4; c2.pCode = o;
+    VkResult r = g_addr64_chain(d, &c2, a, m);
+    free(o);
+    if (r) return r;   // counted only when the driver took it
+    uint64_t n = atomic_fetch_add(&g_addr64_made, 1) + 1;
+    if (n == 1 || !(n & (n - 1))) VLOG("64-bit integers: %llu modules made without them (their addresses bit-cast from two 32-bit words; %llu kept them; DM_VK_I64_ADDR_LOWER=0 off)",
+                                       (unsigned long long)n, (unsigned long long)atomic_load(&g_addr64_kept));
+    return r;
+}
+void vka_shader_addr64_hook(int has_int64) {
+    // DM_VK_I64_ADDR_LOWER (restart): 1 rewrites with any device (a test on one that has shaderInt64), 0 never; unset: only without shaderInt64
+    int sw = VKA_ENV("DM_VK_I64_ADDR_LOWER", -1), on = vka_spv_addr64_wanted(sw, has_int64);
+    g_addr64_reason = sw >= 0 ? "DM_VK_I64_ADDR_LOWER=1" : "the device lacks shaderInt64";
+    VLOG("64-bit integers in shaders: the device %s shaderInt64; address-only ones %s", has_int64 ? "has" : "lacks", on ? "rewritten to 32-bit words" : "kept");
+    if (!on || !vk.vkCreateShaderModule || vk.vkCreateShaderModule == csm_addr64) return;
+    g_addr64_chain = vk.vkCreateShaderModule; vk.vkCreateShaderModule = csm_addr64;
+}
+// PEANUTS end
 VkShaderModule vka_shader_pfb_pick(VkShaderModule m, int a2c, int alpha_func) {
     if (!m) return m;
     VkShaderModule r = m;
@@ -1205,11 +1239,21 @@ int vka_prog_shaders(const prog_t *p, vka_progsh *out) {
     if (!p || !p->serial) return 0;
     pthread_mutex_lock(&g_mu); prent *e = pr_find(p->serial); if (e) *out = e->ps; pthread_mutex_unlock(&g_mu);
     if (e) return 1;
+    // memory that is no program (finalized, freed or reused by the game; BindProgram records hold copies, nvn_progsnap.h): its stages are not read, its draws are skipped
+    if (!nvn_prog_is_program(p)) {
+        out->bad |= VKA_BAD_MISSING; static _Atomic int n;
+        if (atomic_fetch_add(&n, 1) < 4) VRED("a draw names program memory that holds no program (magic %08x, serial %llu): its draws are skipped", p->magic, (unsigned long long)p->serial);
+        return 1;
+    }
     pthread_mutex_lock(&g_mu); int ok = lib_load(); pthread_mutex_unlock(&g_mu);
     if (!ok) return 0;
     for (unsigned i = 0; i < p->nstage && i < 6; i++) {   // (a program has at most 6 shaders: hle_nvn.c nvnProgramSetShaders)
         uint8_t md[8];
-        if (!prog_key(p, i, md)) continue;
+        if (!prog_key(p, i, md)) {   // a stage without shader data (no control section): the program cannot draw
+            out->bad |= VKA_BAD_MISSING; static _Atomic int n;
+            if (atomic_fetch_add(&n, 1) < 8) VRED("program serial %llu stage %u has no shader data (no control section): its draws are skipped", (unsigned long long)p->serial, i);
+            continue;
+        }
         uint64_t key = vka_shlib_key(md);
         const vka_shlib *L; const dmsh_vk_entry *en = lib_find(key, &L);   // PEANUTS: or a mod's library (lib_find)
         if (!en) {
