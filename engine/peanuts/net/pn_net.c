@@ -46,8 +46,8 @@ int pn_online(void) {
     static _Atomic int v = -1;
     int x = atomic_load(&v);
     if (x < 0) {
-        const char *e = getenv("PN_ONLINE"), *coop = getenv("DM_COOP");
-        const char *pid = getenv("PN_NEXTENDO_PID"), *tok = getenv("PN_NEXTENDO_TOKEN");
+        const char *e = pn_net_cfg_str("PN_ONLINE"), *coop = pn_net_cfg_str("DM_COOP");
+        const char *pid = pn_net_cfg_str("PN_NEXTENDO_PID"), *tok = pn_net_cfg_str("PN_NEXTENDO_TOKEN");
         int want = e && e[0] == '1', account = pid && *pid && tok && *tok;   // no account, no online: the launcher sends none without one, and the host does not go on without it
         int local = coop && *coop && strcmp(coop, "off") && strcmp(coop, "0");
         x = want && account;
@@ -100,7 +100,7 @@ void *pn_upstream(const char *name) {
 
 // ---------- error numbers: Android's are the guest's (Linux numbering) ----------
 static __thread int t_err;
-static int trace_on(void) { static _Atomic int v = -1; int x = atomic_load(&v); if (x < 0) { const char *e = getenv("PN_NET_TRACE"); x = e && e[0] == '1'; atomic_store(&v, x); } return x; }
+static int trace_on(void) { static _Atomic int v = -1; int x = atomic_load(&v); if (x < 0) { const char *e = pn_net_cfg_str("PN_NET_TRACE"); x = e && e[0] == '1'; atomic_store(&v, x); } return x; }
 #define TRACE(...) do { if (trace_on()) LOG("online: trace [%d] " __VA_ARGS__); } while (0)
 static __thread void *t_ra;   // the game's call site of the entry point being traced (set by the nnsocket* entries below)
 static const char *where(void) {
@@ -240,7 +240,7 @@ static const char *log_ip(uint32_t a, char *b) {
 static char g_server[64] = "51.178.29.194", g_nat[64] = "164.132.111.120";   // Nextendo Network's server and its second NAT-check responder (Prelude-Nextendo's, see the top)
 static pthread_once_t g_cfg_once = PTHREAD_ONCE_INIT;
 static void cfg_init(void) {
-    const char *s = getenv("PN_NEXTENDO_SERVER"), *n = getenv("PN_NEXTENDO_NAT");
+    const char *s = pn_net_cfg_str("PN_NEXTENDO_SERVER"), *n = pn_net_cfg_str("PN_NEXTENDO_NAT");
     if (s && *s) snprintf(g_server, sizeof g_server, "%s", s);
     if (n && *n) snprintf(g_nat, sizeof g_nat, "%s", n);
     LOG("online: Nintendo's online hosts resolve to %s, the NAT check's second host to %s", g_server, g_nat);

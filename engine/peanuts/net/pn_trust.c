@@ -47,6 +47,7 @@ static void add_pin(const char *host, size_t hn, const char *s, size_t n) {   //
     for (int i = 0; i < 32; i++) { int a = hexval(s[2 * i]), b = hexval(s[2 * i + 1]); if (a < 0 || b < 0) return; p[i] = (uint8_t)(a << 4 | b); }
     memcpy(g_pins[g_npins].host, host, hn); g_pins[g_npins].host[hn] = 0; memcpy(g_pins[g_npins].key, p, 32); g_npins++;
 }
+__attribute__((weak)) const char *pn_host_config_str(const char *key);
 static void init(void) {
     mbedtls_x509_crt_init(&g_system); mbedtls_x509_crt_init(&g_nextendo);
     for (unsigned i = 0; g_dirs[i] && !g_nsystem; i++) {   // the first store that has certificates (Android 14 and later: the conscrypt module's)
@@ -56,7 +57,7 @@ static void init(void) {
     mbedtls_x509_crt_parse(&g_nextendo, (const unsigned char *)pn_nextendo_ca_pem, sizeof pn_nextendo_ca_pem);
     for (unsigned i = 0; i < sizeof g_default_pins / sizeof *g_default_pins; i++)
         add_pin(g_default_pins[i].host, strlen(g_default_pins[i].host), g_default_pins[i].key, strlen(g_default_pins[i].key));
-    const char *e = getenv("PN_NEXTENDO_PIN");   // host=key[,host=key...] (the launcher's alone: dev.peanuts.online.OnlineEnv)
+    const char *e = pn_host_config_str ? pn_host_config_str("PN_NEXTENDO_PIN") : NULL;   // host=key[,host=key...] (the launcher's alone: dev.peanuts.online.OnlineEnv)
     for (const char *p = e; p && *p;) {
         const char *q = strchr(p, ','), *eq = strchr(p, '='); size_t n = q ? (size_t)(q - p) : strlen(p);
         if (eq && eq < p + n) add_pin(p, (size_t)(eq - p), eq + 1, (size_t)(p + n - eq - 1));

@@ -296,12 +296,12 @@ $(B)/t_uecvar: t_uecvar.c ../hle_uecvar.c ../hle.h ../dm.h $(GAME_H) | $(B)
 # Mod libraries (hle_mod.c, dm_mod.h): the host against the CTGP and DRAGON BALL FighterZ mod libraries (engine/mods/ctgp, engine/mods/dbfz) built for this machine.
 # No Apple or Android header: it builds on Linux too
 run: $(B)/t_mod $(B)/libpn_mod_ctgp.so $(B)/libpn_mod_dbfz.so
-$(B)/t_mod: t_mod.c ../hle_mod.c ../dm_mod.h ../dm_input.h | $(B)
-	$(CLANG) -O1 -g -Wall -Wextra -Wno-unused-function -D_GNU_SOURCE -I.. -o $@ t_mod.c   # (it includes hle_mod.c: it reads the host's table)
-$(B)/libpn_mod_ctgp.so: $(wildcard ../../mods/ctgp/*.c ../../mods/ctgp/*.h) ../dm_mod.h ../dm_input.h | $(B)
-	$(CLANG) -O1 -g -Wall -Wextra -Wno-unused-function -D_GNU_SOURCE -shared -fPIC -fvisibility=hidden -I.. -o $@ $(wildcard ../../mods/ctgp/*.c)
-$(B)/libpn_mod_dbfz.so: $(wildcard ../../mods/dbfz/*.c ../../mods/dbfz/*.h) ../dm_mod.h | $(B)
-	$(CLANG) -O1 -g -Wall -Wextra -Wno-unused-function -D_GNU_SOURCE -shared -fPIC -fvisibility=hidden -I.. -o $@ $(wildcard ../../mods/dbfz/*.c) -lm
+$(B)/t_mod: t_mod.c ../hle_mod.c ../dm_mod.h ../dm_input.h ../../include/pn_core_host_api.h | $(B)
+	$(CLANG) -O1 -g -Wall -Wextra -Wno-unused-function -D_GNU_SOURCE -I.. -I../../include -o $@ t_mod.c   # (it includes hle_mod.c: it reads the host's table)
+$(B)/libpn_mod_ctgp.so: $(wildcard ../../mods/ctgp/*.c ../../mods/ctgp/*.h) ../dm_mod.h ../dm_input.h ../../include/pn_core_host_api.h | $(B)
+	$(CLANG) -O1 -g -Wall -Wextra -Wno-unused-function -D_GNU_SOURCE -shared -fPIC -fvisibility=hidden -I.. -I../../include -o $@ $(wildcard ../../mods/ctgp/*.c)
+$(B)/libpn_mod_dbfz.so: $(wildcard ../../mods/dbfz/*.c ../../mods/dbfz/*.h) ../dm_mod.h ../../include/pn_core_host_api.h | $(B)
+	$(CLANG) -O1 -g -Wall -Wextra -Wno-unused-function -D_GNU_SOURCE -shared -fPIC -fvisibility=hidden -I.. -I../../include -o $@ $(wildcard ../../mods/dbfz/*.c) -lm
 # PEANUTS: the Unreal 4.27 page alignment (#236)
 run: $(B)/t_sa_align
 $(B)/t_sa_align: t_sa_align.c ../sa_align.h | $(B)

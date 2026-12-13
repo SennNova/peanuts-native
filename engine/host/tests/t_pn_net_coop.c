@@ -12,6 +12,7 @@ int accept4(int, struct sockaddr *, socklen_t *, int);
 #define PN_FORCE(mangled, why, ret, cname, ...) static ret cname(__VA_ARGS__)   // the online hooks as plain functions of this test
 #define PN_FORCE_BIG(mangled, why, ret, cname, ...) static ret cname(__VA_ARGS__)
 #include "../../peanuts/net/pn_net.c"
+const char *pn_host_config_str(const char *key) { return key ? getenv(key) : NULL; }
 #undef WHY
 #include "../../peanuts/net/pn_friends.c"
 #include <stdio.h>

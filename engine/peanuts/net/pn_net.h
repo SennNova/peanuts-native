@@ -24,6 +24,8 @@
     static ret cname(__VA_ARGS__)
 
 int pn_online(void);                          // PN_ONLINE=1 (read once)
+__attribute__((weak)) const char *pn_host_config_str(const char *key);
+static inline const char *pn_net_cfg_str(const char *key) { return pn_host_config_str ? pn_host_config_str(key) : NULL; }
 void *pn_force_lookup(const char *name);      // the online implementation of name, or NULL (Online off, or not one of ours)
 void *pn_upstream(const char *name);          // upstream's forced implementation of name (swforce), for the cases ours hands back (eventfds)
 

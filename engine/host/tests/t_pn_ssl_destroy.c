@@ -13,6 +13,7 @@ pid_t gettid(void);   // glibc declares it only with _GNU_SOURCE, which the host
 #define PN_FORCE(mangled, why, ret, cname, ...) static ret cname(__VA_ARGS__)   // the online hooks as plain functions of this test
 #define PN_FORCE_BIG(mangled, why, ret, cname, ...) const char cname##_bs[1] = {0}; static ret cname(__VA_ARGS__)   // _bs: what pn_ssl.c's BOTH table points at
 #include "../../peanuts/net/pn_ssl.c"   // pn_net.c is t_pn_ssl_destroy_net.c's (the two share names of their own)
+const char *pn_host_config_str(const char *key) { return key ? getenv(key) : NULL; }
 #include <stdio.h>
 #include <time.h>
 int t_socket_tcp(void);                                    // t_pn_ssl_destroy_net.c: the online hooks' Socket and Connect

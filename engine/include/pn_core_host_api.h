@@ -112,6 +112,77 @@ typedef struct PnCoreHostApi {
      * Returns `1` if `rel_path` exists in the active RomFS / layered mod VFS, `0` otherwise.
      */
     int32_t (*romfs_exists)(void *ctx, const char *rel_path);
+    /**
+     * Returns the loaded guest module base (`name`, e.g. `"main"`) and optional `out_size`, or null if unloaded.
+     */
+    uint8_t *(*module_base)(void *ctx, const char *name, uint64_t *out_size);
+    /**
+     * Returns the main module's build ID as hex (`""` before load).
+     */
+    const char *(*main_build_id)(void *ctx);
+    /**
+     * Returns the guest's x18 register slot at an observation gate.
+     */
+    uint64_t (*guest_x18)(void *ctx);
+    /**
+     * Reads player 1's raw controller state before companion gating (`out_axes` points to 4 `i32`s).
+     */
+    void (*pad_raw)(void *ctx, uint32_t *out_npad, uint64_t *out_buttons, int32_t *out_axes);
+    /**
+     * Returns non-zero if add-on content `index` is present and usable.
+     */
+    int32_t (*aoc_usable)(void *ctx, int32_t index);
+    /**
+     * Registers an observation gate handler (`0` on success, `-1` if out of range or already attached).
+     */
+    int32_t (*register_obs_gate)(void *ctx,
+                                 const char *name,
+                                 int32_t number,
+                                 void (*callback)(uint64_t*, int32_t));
+    /**
+     * Returns colon-separated RomFS overlay directories (`DM_ROMFS_OVERLAY`), or null if none.
+     */
+    const char *(*romfs_overlay_dirs)(void *ctx);
+    /**
+     * Returns the active title save directory (`DM_SAVE`), or null if unset.
+     */
+    const char *(*save_dir)(void *ctx);
+    /**
+     * Returns the RomFS root path or `.nup`/`nsp:` spec (`DM_ROMFS`), or null if unset.
+     */
+    const char *(*romfs_spec)(void *ctx);
+    /**
+     * Returns the add-on content directory (`DM_AOC_DIR`), or null if unset.
+     */
+    const char *(*aoc_dir)(void *ctx);
+    /**
+     * Returns the host temporary directory (`DM_TEMP`), or null if unset.
+     */
+    const char *(*temp_dir)(void *ctx);
+    /**
+     * Returns the program ID hex string (`DM_PROGRAM_ID`), or null if unset.
+     */
+    const char *(*program_id_hex)(void *ctx);
+    /**
+     * Returns the full 64-hex build ID string (`PN_BUILD_ID`), or null if unset.
+     */
+    const char *(*full_build_id_hex)(void *ctx);
+    /**
+     * Returns the co-op mode string (`DM_COOP`), or null if unset.
+     */
+    const char *(*coop_mode)(void *ctx);
+    /**
+     * Returns the 16-hex co-op mods hash string (`DM_COOP_MODS`), or null if unset.
+     */
+    const char *(*coop_mods_hex)(void *ctx);
+    /**
+     * Looks up a typed host configuration/live-control string by key without scanning `environ`.
+     */
+    const char *(*config_str)(void *ctx, const char *key);
+    /**
+     * Returns the monotonic host configuration generation counter (bumped on live control updates).
+     */
+    uint32_t (*config_gen)(void *ctx);
 } PnCoreHostApi;
 
 /**
@@ -159,6 +230,14 @@ typedef struct PnRuntimeExtension {
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
+
+/**
+ * Evaluates whether extra cups are allowed for the given co-op mode and 16-hex mods hash strings.
+ *
+ * # Safety
+ * `coop_mode` and `coop_mods_hex` must each be null or point to a valid NUL-terminated C string.
+ */
+bool pn_companion_coop_allows_extra_cups(const char *coop_mode, const char *coop_mods_hex);
 
 /**
  * Returns a clean v1 [`PnCoreHostApi`] struct with `api_version = 1` and `struct_size` populated.
@@ -210,6 +289,14 @@ int32_t pn_companion_is_active(void);
  * Dispatches a frame tick to active extensions. Returns `0` immediately with zero work when inactive.
  */
 uint32_t pn_companion_tick_zero_idle(uint64_t frame_number);
+
+/**
+ * Copies the bound [`PnCoreHostApi`] snapshot into `out`, returning `true` if initialized.
+ *
+ * # Safety
+ * `out` must either be null or point to writable, aligned memory for a [`PnCoreHostApi`].
+ */
+bool pn_companion_get_host_api(struct PnCoreHostApi *out);
 
 #ifdef __cplusplus
 }  // extern "C"

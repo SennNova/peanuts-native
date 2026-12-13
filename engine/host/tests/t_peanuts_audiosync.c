@@ -6,6 +6,7 @@
 //    and <DM_TEMP>/audio_follow is written; the next start follows from the start; a game at its full pace is not taken for one that resyncs; a game on an
 //    elapsed-time frame step at 30 fps keeps the sound at its full pace.
 #include "../../peanuts/peanuts_audiosync.c"
+const char *pn_host_config_str(const char *key) { return key ? getenv(key) : NULL; }
 #include <stdio.h>
 #include <unistd.h>
 

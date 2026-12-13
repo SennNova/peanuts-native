@@ -366,6 +366,16 @@ impl CompanionRegistry {
         cb_count as u32
     }
 
+    /// Returns a copy of the bound [`PnCoreHostApi`] if the registry has been initialized.
+    pub fn host_api_snapshot(&self) -> Option<PnCoreHostApi> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.host_initialized {
+            Some(guard.host_api)
+        } else {
+            None
+        }
+    }
+
     /// Shuts down all initialized extensions, clears the registry, and restores zero-idle state.
     pub fn reset(&self) {
         let mut shutdowns: [(*mut c_void, unsafe extern "C" fn(*mut c_void));
@@ -487,4 +497,23 @@ pub extern "C" fn pn_companion_is_active() -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn pn_companion_tick_zero_idle(frame_number: u64) -> u32 {
     GLOBAL_COMPANION.tick_zero_idle(frame_number)
+}
+
+/// Copies the bound [`PnCoreHostApi`] snapshot into `out`, returning `true` if initialized.
+///
+/// # Safety
+/// `out` must either be null or point to writable, aligned memory for a [`PnCoreHostApi`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pn_companion_get_host_api(out: *mut PnCoreHostApi) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    let Some(api) = GLOBAL_COMPANION.host_api_snapshot() else {
+        return false;
+    };
+    // SAFETY: Caller guarantees `out` is valid writable memory for `PnCoreHostApi`.
+    unsafe {
+        *out = api;
+    }
+    true
 }

@@ -56,7 +56,7 @@ static int token_ok(const char *t) {   // the game token goes into the id_token'
 }
 static int g_renewed;   // a renewed token came in (nxhost_nextendo_token): the start line's older one does not replace it. Under g_nex_mu
 static void id_init(void) {   // at the first sign-in, after start has set the environment
-    const char *p = getenv("PN_NEXTENDO_PID"), *t = getenv("PN_NEXTENDO_TOKEN");
+    const char *p = pn_net_cfg_str("PN_NEXTENDO_PID"), *t = pn_net_cfg_str("PN_NEXTENDO_TOKEN");
     if (p && *p) g_pid = strtoull(p, NULL, 10);   // the launcher writes it in decimal: a leading 0 is no octal
     pthread_mutex_lock(&g_nex_mu);
     if (!g_renewed && token_ok(t)) snprintf(g_nex, sizeof g_nex, "%s", t);
@@ -174,7 +174,7 @@ PN_FORCE_BIG("_ZN2nn7account37LoadNetworkServiceAccountIdTokenCacheEPmPcmRKNS0_1
 // an ISO 3166-1 alpha-2 code, which PN_NEXTENDO_COUNTRY gives (the launcher's, dev.peanuts.online.Nextendo.country). The birthday and gender are left empty. Without
 // PN_NEXTENDO_COUNTRY, upstream's answer. The player's name is not this file's: the game asks GetNickname, which hle_account.c answers from Settings › Users (DM_USERS)
 PN_FORCE_BIG("_ZN2nn7account29LoadCachedNintendoAccountInfoEPNS0_25CachedNintendoAccountInfoERKNS0_10UserHandleEPvm", WHY ": the account's country (PN_NEXTENDO_COUNTRY)", Result, pn_acc_NaInfo, void *info, const void *u, void *buf, uint64_t n) {
-    const char *cc = getenv("PN_NEXTENDO_COUNTRY");
+    const char *cc = pn_net_cfg_str("PN_NEXTENDO_COUNTRY");
     int ok = cc && strlen(cc) == 2 && cc[0] >= 'A' && cc[0] <= 'Z' && cc[1] >= 'A' && cc[1] <= 'Z';
     static _Atomic int once;
     if (ok && info) {

@@ -17,8 +17,18 @@ static uint64_t t_frame_no = 1;
 static uint64_t t_frame(void) { return t_frame_no; }
 static int t_vertex_hook(dm_mod_vertex_hook_t fn) { t_hook = fn; return 0; }
 static dm_mod_vp_adjust_t *t_vp_adjust(void) { t_vp_calls++; return &t_vp; }
+static uint32_t t_gen = 1;
+static const char *t_cfg_str(void *ctx, const char *key) { (void)ctx; return key ? getenv(key) : NULL; }
+static uint32_t t_cfg_gen(void *ctx) { (void)ctx; return t_gen; }
+static const struct PnCoreHostApi t_core_api_table = {
+    .api_version = PN_CORE_HOST_API_VERSION_1,
+    .struct_size = (uint32_t)sizeof(struct PnCoreHostApi),
+    .config_str = t_cfg_str,
+    .config_gen = t_cfg_gen,
+};
+static const struct PnCoreHostApi *t_core_api(void) { return &t_core_api_table; }
 static const dm_mod_host_t t_host = {.abi = DM_MOD_ABI, .size = sizeof(dm_mod_host_t), .log = t_log, .gate = t_gate, .main_build = t_main_build, .frame = t_frame,
-                                     .vertex_hook = t_vertex_hook, .vp_adjust = t_vp_adjust};
+                                     .vertex_hook = t_vertex_hook, .vp_adjust = t_vp_adjust, .core_api = t_core_api};
 
 static void set_res(int32_t w, int32_t h, int32_t *ow, int32_t *oh) {   // the sink's frame: x29 - 0x24 the width, x29 - 0x28 the height
     int32_t fr[16] = {0}; uint64_t r[32] = {0}; uint8_t *x29 = (uint8_t *)fr + 0x30;

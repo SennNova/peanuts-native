@@ -3,9 +3,9 @@
 B = build
 SAN ?=
 CLANG = clang $(SAN)
-CFLAGS = -O1 -g -Wall -Wextra -Wno-unused-function -D_GNU_SOURCE -I../../../host
+CFLAGS = -O1 -g -Wall -Wextra -Wno-unused-function -D_GNU_SOURCE -I../../../host -I../../../include
 .DEFAULT_GOAL := run
-HDR = ../dbfz.h ../../../host/dm_mod.h
+HDR = ../dbfz.h ../../../host/dm_mod.h ../../../include/pn_core_host_api.h
 $(B):
 	mkdir -p $(B)
 $(B)/t_dbfz: t_dbfz.c ../dbfz_aspect.c ../mod_dbfz.c $(HDR) | $(B)

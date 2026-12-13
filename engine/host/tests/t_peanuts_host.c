@@ -13,6 +13,7 @@
 #include <sys/prctl.h>
 #include <sys/uio.h>
 #include "../../peanuts/peanuts.c"
+const char *pn_host_config_str(const char *key) { return key ? getenv(key) : NULL; }
 // the overlay graph (peanuts_frametime.c, peanuts_graph.c) has tests of its own (t_peanuts_frametime, t_peanuts_graph); built as if for Android those files want jni.h
 void pn_ft_note(void) {}
 void pn_graph_frame(void) {}

@@ -27,6 +27,9 @@ typedef void (*dm_mod_vertex_hook_t)(uint64_t vs, uint64_t vb, uint32_t stride, 
 // draw only and clears on. One per recording thread (vp_adjust below)
 typedef struct dm_mod_vp_adjust { int on; float fx, fy, kx, ky; } dm_mod_vp_adjust_t;
 
+// Forward declaration so dm_mod.h stays plain C with no host header dependency (full definition in engine/include/pn_core_host_api.h).
+struct PnCoreHostApi;
+
 typedef struct dm_mod_host {
     uint32_t abi, size;                                                    // DM_MOD_ABI, sizeof(dm_mod_host_t)
     void (*log)(const char *fmt, ...) __attribute__((format(printf, 1, 2)));   // one line of the host's log
@@ -44,6 +47,8 @@ typedef struct dm_mod_host {
     int (*vertex_hook)(dm_mod_vertex_hook_t fn);
     // The calling thread's viewport request for the draw being recorded: call it from the vertex hook, once for a draw it changes
     dm_mod_vp_adjust_t *(*vp_adjust)(void);
+    // Appended in Core v2: unified PnCoreHostApi capability and typed config table (engine/include/pn_core_host_api.h)
+    const struct PnCoreHostApi *(*core_api)(void);
 } dm_mod_host_t;
 
 // What a mod library exports (default visibility): the gate numbers it serves, ending with 0, read before anything of the library runs; and its init, called

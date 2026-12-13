@@ -53,7 +53,8 @@ _Static_assert(offsetof(dm_mod_host_t, pad_raw) == 8 + 3 * sizeof(void *) && off
 _Static_assert(offsetof(dm_mod_host_t, gate) == 8 + 5 * sizeof(void *) && offsetof(dm_mod_host_t, hooks) == 8 + 6 * sizeof(void *), "table moved");
 _Static_assert(offsetof(dm_mod_host_t, main_build) == 8 + 7 * sizeof(void *) && offsetof(dm_mod_host_t, frame) == 8 + 8 * sizeof(void *), "appended out of order");
 _Static_assert(offsetof(dm_mod_host_t, vertex_hook) == 8 + 9 * sizeof(void *) && offsetof(dm_mod_host_t, vp_adjust) == 8 + 10 * sizeof(void *), "appended out of order");
-_Static_assert(sizeof(dm_mod_host_t) == 8 + 11 * sizeof(void *) && DM_MOD_ABI == 1, "the table grows at its end, its ABI stays");
+_Static_assert(offsetof(dm_mod_host_t, core_api) == 8 + 11 * sizeof(void *), "appended out of order");
+_Static_assert(sizeof(dm_mod_host_t) == 8 + 12 * sizeof(void *) && DM_MOD_ABI == 1, "the table grows at its end, its ABI stays");
 _Static_assert(sizeof(dm_mod_vp_adjust_t) == 20 && offsetof(dm_mod_vp_adjust_t, fx) == 4 && offsetof(dm_mod_vp_adjust_t, ky) == 16, "the viewport request moved");
 
 static const char *lib_named(const char *libs, const char *name, char *out, size_t n) {   // DM_MOD_LIBS' path of libpn_mod_<name>.so
@@ -94,7 +95,15 @@ int main(void) {
     dm_mod_host_t other = {.abi = DM_MOD_ABI + 1, .size = sizeof other}; assert(init(&other) < 0);
     dlclose(h);
     // the table's appended fields are the host's own; one library's vertex hook: another is refused, the same one taken again
-    assert(g_host.size == sizeof(dm_mod_host_t) && g_host.main_build == dm_main_build_id && g_host.frame == vka_frame && g_host.vp_adjust == vka_vp_adjust_get);
+    assert(g_host.size == sizeof(dm_mod_host_t) && g_host.main_build == dm_main_build_id && g_host.frame == vka_frame && g_host.vp_adjust == vka_vp_adjust_get && g_host.core_api == host_core_api);
+    {
+        const struct PnCoreHostApi *capi = g_host.core_api();
+        assert(capi && capi->api_version == PN_CORE_HOST_API_VERSION_1 && capi->struct_size >= sizeof(struct PnCoreHostApi));
+        assert(capi->main_build_id && capi->main_build_id(capi->ctx) == t_build);
+        assert(capi->frame_count && capi->frame_count(capi->ctx) == 7);
+        assert(capi->config_str && capi->config_gen && capi->config_gen(capi->ctx) >= 1);
+        t_frames = 0;
+    }
     assert(t_build && t_frames == 0 && t_vp_calls == 0 && !t_vp.on && g_host.main_build() == t_build && g_host.frame() == 7 && g_host.vp_adjust() == &t_vp);
     dm_mod_vertex_hook_t mine = one_hook;
     assert(g_host.vertex_hook(mine) == 0 && vka_vertex_hook == mine);

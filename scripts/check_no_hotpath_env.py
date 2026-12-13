@@ -63,6 +63,17 @@ MIGRATED_C_FILES: tuple[str, ...] = (
     "engine/gfx/vk_android/vka_fsr3.c",
     "engine/gfx/vk_android/vka_dlss.c",
     "engine/gfx/vk_android/vka_guest.c",
+    "engine/mods/ctgp/mk8_cups.c",
+    "engine/mods/dbfz/dbfz_aspect.c",
+    "engine/peanuts/peanuts.c",
+    "engine/peanuts/peanuts_amiibo.c",
+    "engine/peanuts/peanuts_audiosync.c",
+    "engine/peanuts/peanuts_gpufloor.c",
+    "engine/peanuts/peanuts_nsp.c",
+    "engine/peanuts/net/pn_net.c",
+    "engine/peanuts/net/pn_ssl.c",
+    "engine/peanuts/net/pn_trust.c",
+    "engine/peanuts/net/pn_account.c",
 )
 
 ALLOWED_PREFIXES: tuple[str, ...] = ("crates/rt-config/",)

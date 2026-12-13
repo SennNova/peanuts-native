@@ -43,7 +43,8 @@ enum { PN_CTX_NO_GMEM_ALLOC = 0x2, PN_CTX_PREAMBLE = 0x10, PN_PWR_CONSTRAINT = 0
 
 static int ioc(int fd, unsigned long req, void *arg) { int r; do r = ioctl(fd, req, arg); while (r < 0 && (errno == EINTR || errno == EAGAIN)); return r < 0 ? -errno : 0; }
 static uint64_t mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
-static int env_int(const char *k, int def) { const char *e = getenv(k); return e && *e ? atoi(e) : def; }
+__attribute__((weak)) const char *pn_host_config_str(const char *key);
+static int env_int(const char *k, int def) { const char *e = pn_host_config_str ? pn_host_config_str(k) : NULL; return e && *e ? atoi(e) : def; }
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_state;   // 0 not set up, 1 ready, -1 off (switched off, or set-up failed)

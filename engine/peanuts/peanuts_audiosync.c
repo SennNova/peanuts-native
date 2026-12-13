@@ -91,11 +91,13 @@ static void taps_init(void) {
     }
 }
 
+__attribute__((weak)) const char *pn_host_config_str(const char *key);
+
 static void cfg(void) {
     if (atomic_load_explicit(&g_on, memory_order_acquire) >= 0) return;
     pthread_mutex_lock(&g_cfg_mu);   // a second first caller waits here, not reading the taps while the first one writes them
     if (atomic_load_explicit(&g_on, memory_order_relaxed) >= 0) { pthread_mutex_unlock(&g_cfg_mu); return; }
-    const char *e = getenv("PN_AUDIO_FOLLOW");
+    const char *e = pn_host_config_str ? pn_host_config_str("PN_AUDIO_FOLLOW") : NULL;
     int on = e ? atoi(e) : 1;
     if (on < 0 || on > 2) on = 1;
     if (on) taps_init();

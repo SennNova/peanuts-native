@@ -116,7 +116,7 @@ static uint8_t *main_base(void) { return ctgp_main(NULL); }
 
 // The first cups table in the mods' folders (DM_ROMFS_OVERLAY, the first folder wins as for any file)
 static void load_table(void) {
-    const char *ov = getenv("DM_ROMFS_OVERLAY");
+    const char *ov = ctgp_romfs_overlay();
     if (!ov) return;   // the gates are in 4.0.1's main only (its patches.py rows are keyed by its build), so this runs on no other build
     char *roots = strdup(ov), *save = NULL;
     if (!roots) return;
@@ -227,7 +227,7 @@ static void rec_read_saved(void) {
     if (g_saved_read) return;
     g_saved_read = 1;
     if (!(g_saved = calloc(REC_MAX_SAVED, sizeof *g_saved))) return;
-    const char *d = getenv("DM_SAVE"); char path[1100]; if (!d) return;
+    const char *d = ctgp_save_dir(); char path[1100]; if (!d) return;
     snprintf(path, sizeof path, "%s/%s", d, REC_FILE);
     FILE *f = fopen(path, "rb"); if (!f) return;
     char magic[8]; uint32_t n = 0;
@@ -248,7 +248,7 @@ static rec_saved_t *rec_find(int64_t stride, int kind, uint64_t off, const char 
 }
 // Whether a saved ghost's file (sg or fg, the position's number) is there; the game drops its own entries without one at boot (main+0x8a3fd0)
 static int ghost_there(const rec_saved_t *s) {
-    const char *d = getenv("DM_SAVE"); char path[1100]; int32_t n; memcpy(&n, s->data, 4);
+    const char *d = ctgp_save_dir(); char path[1100]; int32_t n; memcpy(&n, s->data, 4);
     if (!d || n < 0) return 1;
     snprintf(path, sizeof path, "%s/%cg%02d.dat", d, s->off ? 'f' : 's', n);
     return !access(path, F_OK);
@@ -318,7 +318,7 @@ static int cups_save_hidden(const char *f) {
     if (!strcmp(f, REC_FILE)) return 1;
     if (strlen(f) != 9 || (f[0] != 's' && f[0] != 'f') || f[1] != 'g' || strcmp(f + 5, ".dat")) return 0;
     for (int i = 2; i < 5; i++) if (f[i] < '0' || f[i] > '9') return 0;
-    const char *d = getenv("DM_SAVE"); char path[1100];
+    const char *d = ctgp_save_dir(); char path[1100];
     snprintf(path, sizeof path, "%s/%s", d ? d : "", REC_FILE);
     return d && !access(path, F_OK);
 }
@@ -379,7 +379,7 @@ static int course_stream(const char *p, const char **name, size_t *len, char *ki
 
 // A file of the mods' folders (DM_ROMFS_OVERLAY), as hle_fs.c would find it
 static int overlay_has(const char *rel) {
-    const char *ov = getenv("DM_ROMFS_OVERLAY");
+    const char *ov = ctgp_romfs_overlay();
     char *roots = ov ? strdup(ov) : NULL, *save = NULL; int found = 0;
     for (char *root = roots ? strtok_r(roots, ":", &save) : NULL; root && !found; root = strtok_r(NULL, ":", &save)) {
         char path[1024]; snprintf(path, sizeof path, "%s/%s", root, rel); found = !access(path, F_OK);
@@ -425,7 +425,7 @@ static void utf16(uint16_t *out, const char *s) {
 }
 
 static void load_songs(void) {
-    const char *ov = getenv("DM_ROMFS_OVERLAY");
+    const char *ov = ctgp_romfs_overlay();
     if (g_songs || !g_lang[0] || !ov) return;
     char *roots = strdup(ov), *save = NULL;
     for (char *root = roots ? strtok_r(roots, ":", &save) : NULL; root; root = strtok_r(NULL, ":", &save)) {
@@ -512,9 +512,9 @@ int mk8_cups_menu_text(const char **pane, uint32_t *label) {
 // is also the value of a console with no mods at all, which may then join (a DM_COOP line typed by hand, without the launcher's value): they go as before
 static int pages(void) {
     if (!g.ncups) return 0;
-    const char *c = getenv("DM_COOP");
+    const char *c = ctgp_coop_mode();
     if (!c || !*c || !strcmp(c, "off") || !strcmp(c, "0")) return 1;
-    const char *m = getenv("DM_COOP_MODS");
+    const char *m = ctgp_coop_mods();
     return m && strlen(m) == 16 && strspn(m, "0123456789abcdefABCDEF") == 16 && strtoull(m, NULL, 16) != 0;
 }
 // The page after (d 1) or before (d -1) page p, around: without the pass there is none of its cups

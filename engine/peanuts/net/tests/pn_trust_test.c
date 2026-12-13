@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+const char *pn_host_config_str(const char *key) { return key ? getenv(key) : NULL; }
+
 #define PIN_HOST "g2test-lp1.s.n.srv.nintendo.net"
 #define PIN_KEY "f4528ed310557b0cf92f59221ea8317e337bab9a3fd209e7f50e7947ca69ef2b"
 static int fails;

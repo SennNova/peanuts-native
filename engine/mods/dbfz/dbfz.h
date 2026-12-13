@@ -3,6 +3,7 @@
 // given (engine/host/dm_mod.h).
 #pragma once
 #include "dm_mod.h"
+#include "pn_core_host_api.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,5 +16,18 @@ extern const dm_mod_host_t *dbfz_host;   // mod_dbfz.c (the tests give their own
 #define LOG(...) dbfz_host->log(__VA_ARGS__)
 #define dm_main_build() dbfz_host->main_build()
 #define vka_frame() dbfz_host->frame()
+
+static inline const struct PnCoreHostApi *dbfz_core_api(void) {
+    if (!dbfz_host || dbfz_host->size < sizeof(dm_mod_host_t) || !dbfz_host->core_api) return NULL;
+    return dbfz_host->core_api();
+}
+static inline const char *dbfz_cfg_str(const char *key) {
+    const struct PnCoreHostApi *a = dbfz_core_api();
+    return a && a->config_str ? a->config_str(a->ctx, key) : NULL;
+}
+static inline uint32_t dbfz_cfg_gen(void) {
+    const struct PnCoreHostApi *a = dbfz_core_api();
+    return a && a->config_gen ? a->config_gen(a->ctx) : 1u;
+}
 
 int dbfz_aspect_attach(void);    // dbfz_aspect.c: its gate (0, or -1 when the host refused it)

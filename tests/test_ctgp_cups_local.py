@@ -77,7 +77,7 @@ int main(void) {{
         with tempfile.TemporaryDirectory(prefix='ctgp-pages-') as td:
             src, exe = Path(td) / 'pages.c', Path(td) / 'pages'
             src.write_text(harness, encoding='utf-8')
-            subprocess.run([CC, '-O1', '-Wall', '-Wno-unused-function', '-D_GNU_SOURCE', f'-I{(ROOT / "engine/host").as_posix()}', '-o', str(exe), str(src),
+            subprocess.run([CC, '-O1', '-Wall', '-Wno-unused-function', '-D_GNU_SOURCE', f'-I{(ROOT / "engine/host").as_posix()}', f'-I{(ROOT / "engine/include").as_posix()}', '-o', str(exe), str(src),
                             '-lpthread'], check=True)
             r = subprocess.run([str(exe)], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, 'mk8_cups.c pages() and hle_coop.c read local wireless differently:\n' + r.stdout)

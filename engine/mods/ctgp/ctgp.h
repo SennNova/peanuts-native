@@ -4,6 +4,7 @@
 #pragma once
 #include "dm_input.h"   // the button bits (only those: its functions are the host's, reached through ctgp_host)
 #include "dm_mod.h"
+#include "pn_core_host_api.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +19,27 @@ extern const dm_mod_host_t *ctgp_host;   // mod_ctgp.c (the tests give their own
 #define dm_aoc_usable(i) ctgp_host->aoc_usable(i)
 #define dm_pad_raw(n, b, a) ctgp_host->pad_raw(n, b, a)
 static inline uint8_t *ctgp_main(uint64_t *size) { return ctgp_host->module_base("main", size); }
+
+static inline const struct PnCoreHostApi *ctgp_core_api(void) {
+    if (!ctgp_host || ctgp_host->size < sizeof(dm_mod_host_t) || !ctgp_host->core_api) return NULL;
+    return ctgp_host->core_api();
+}
+static inline const char *ctgp_romfs_overlay(void) {
+    const struct PnCoreHostApi *a = ctgp_core_api();
+    return a && a->romfs_overlay_dirs ? a->romfs_overlay_dirs(a->ctx) : NULL;
+}
+static inline const char *ctgp_save_dir(void) {
+    const struct PnCoreHostApi *a = ctgp_core_api();
+    return a && a->save_dir ? a->save_dir(a->ctx) : NULL;
+}
+static inline const char *ctgp_coop_mode(void) {
+    const struct PnCoreHostApi *a = ctgp_core_api();
+    return a && a->coop_mode ? a->coop_mode(a->ctx) : NULL;
+}
+static inline const char *ctgp_coop_mods(void) {
+    const struct PnCoreHostApi *a = ctgp_core_api();
+    return a && a->coop_mods_hex ? a->coop_mods_hex(a->ctx) : NULL;
+}
 
 void mk8_cups_attach(void);   // mk8_cups.c: its gate and the host hooks
 void mk8_hud_attach(void);    // mk8_hud.c: its gate

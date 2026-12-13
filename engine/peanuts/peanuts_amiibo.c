@@ -37,12 +37,13 @@ extern const hle_force_ent __start_pnamiibo[] __attribute__((weak, visibility("h
 // PN_AMIIBO=1 in the game's environment, read once by the loader's first lookup: main.c has set the game's environment by then, and the modules are
 // resolved before any game code runs. -1 until then: the app's calls can come earlier (its screen starts before the host's main), and they must not
 // decide it, or the game would keep the answer of an environment that was not set yet
+__attribute__((weak)) const char *pn_host_config_str(const char *key);
 static _Atomic int g_enabled = -1;
 static int enabled(void) { return atomic_load(&g_enabled) == 1; }
 // engine/host/loader.c force_lookup: this file's take-over of name when amiibo is on for this game, else NULL (and the loader goes on to its own table)
 void *peanuts_amiibo_force(const char *name) {
     if (atomic_load(&g_enabled) < 0) {
-        const char *e = getenv("PN_AMIIBO");
+        const char *e = pn_host_config_str ? pn_host_config_str("PN_AMIIBO") : NULL;
         int on = e && !strcmp(e, "1");
         if (atomic_exchange(&g_enabled, on) < 0) LOG("amiibo: %s for this game (PN_AMIIBO)", on ? "on, Peanuts' stand takes nfc and nfp" : "off, hle_sdk16.c's nfc and nfp");
     }

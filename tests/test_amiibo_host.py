@@ -39,6 +39,7 @@ int hle_signal_system_event_binding(uint64_t binding);
 
 HARNESS = r'''
 #include "peanuts/peanuts_amiibo.c"
+const char *pn_host_config_str(const char *key) { return key ? getenv(key) : NULL; }
 #include <assert.h>
 #include <unistd.h>
 #include <sys/stat.h>

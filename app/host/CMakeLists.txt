@@ -111,7 +111,7 @@ foreach(d ${NX_MOD_DIRS})
     get_filename_component(m ${d} NAME)
     file(GLOB MOD_C CONFIGURE_DEPENDS ${d}/*.c)
     add_library(pn_mod_${m} SHARED ${MOD_C})
-    target_include_directories(pn_mod_${m} PRIVATE ${HOST})   # dm_mod.h and dm_input.h only
+    target_include_directories(pn_mod_${m} PRIVATE ${HOST} ${ROOT}/engine/include)   # dm_mod.h, dm_input.h, and pn_core_host_api.h only
     target_compile_definitions(pn_mod_${m} PRIVATE _GNU_SOURCE)
     target_compile_options(pn_mod_${m} PRIVATE -O1 -g -Wall -Wno-unused-function -fvisibility=hidden)
     target_link_options(pn_mod_${m} PRIVATE -Wl,--no-undefined)

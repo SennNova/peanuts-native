@@ -80,8 +80,9 @@ static int fd_part(const char *file, int *fd) {
     *fd = (int)n; return 1;
 }
 
+__attribute__((weak)) const char *pn_host_config_str(const char *key);
 static int keys_ready(char *why, size_t wn) {
-    const char *kp = getenv("DM_NX_KEYS");
+    const char *kp = pn_host_config_str ? pn_host_config_str("DM_NX_KEYS") : NULL;
     if (!kp || !*kp) { snprintf(why, wn, "DM_NX_KEYS is not set: it names the keys file (prod.keys) a dump is read with"); return -1; }
     if (nx_keys.loaded && !strcmp(g_keys_path, kp)) return 0;
     g_keys_path[0] = 0;

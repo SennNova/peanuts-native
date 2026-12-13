@@ -17,11 +17,12 @@ pub use anchors::{
     MAX_POINTER_CHAIN_LEN, PN_ANCHOR_FORMAT,
 };
 pub use host_api::{
-    pn_core_host_api_v1, pn_core_host_api_validate, PnCoreHostApi, PN_CORE_HOST_API_VERSION_1,
+    coop_allows_extra_cups_str, pn_companion_coop_allows_extra_cups, pn_core_host_api_v1,
+    pn_core_host_api_validate, PnCoreHostApi, PN_CORE_HOST_API_VERSION_1,
 };
 pub use registry::{
-    pn_companion_extension_count, pn_companion_init, pn_companion_is_active,
-    pn_companion_register_extension, pn_companion_reset, pn_companion_tick_zero_idle,
-    CompanionRegistry, PnCompanionStatus, PnRuntimeExtension, PN_COMPANION_MAX_EXTENSIONS,
-    PN_EXT_NAME_MAX,
+    pn_companion_extension_count, pn_companion_get_host_api, pn_companion_init,
+    pn_companion_is_active, pn_companion_register_extension, pn_companion_reset,
+    pn_companion_tick_zero_idle, CompanionRegistry, PnCompanionStatus, PnRuntimeExtension,
+    PN_COMPANION_MAX_EXTENSIONS, PN_EXT_NAME_MAX,
 };
