@@ -25,24 +25,27 @@ class PageByDefault(unittest.TestCase):
 
 class Toggle(unittest.TestCase):
     def setUp(self):
-        self.c = (PEANUTS / 'Companion.java').read_text(encoding='utf-8')
+        self.c = (PEANUTS / 'CompanionDisplayController.java').read_text(encoding='utf-8')
+        self.s = (PEANUTS / 'CompanionLifecycleState.java').read_text(encoding='utf-8')
 
     def test_every_way_back_onto_the_screen_respects_hidden(self):
-        self.assertIn('if (hidden || wanted < 0 || listenerDm == null) return;', body(self.c, 'private static void openPage', '\n    }\n'))
-        self.assertIn('away || hidden ||', body(self.c, 'private static void show(Activity game', '\n    }\n'))
-        self.assertIn('if (hidden) return;', body(self.c, 'case ScreenPlace.SHOW:', 'default:'))
-        self.assertIn('wanted >= 0 && !hidden', body(self.c, 'public static void back(Activity game)', 'public static void gameOnTop'))
+        self.assertIn('if (state.hidden || state.wanted < 0 || listenerDm == null) return;', body(self.c, 'private void openPage()', '\n    }\n'))
+        self.assertIn('state.away || state.hidden', body(self.c, 'private void show()', '\n    }\n'))
+        self.assertIn('if (state.hidden) return;', body(self.c, 'case ScreenPlace.SHOW:', 'default:'))
+        self.assertIn('state.wanted >= 0 && !state.hidden', body(self.c, 'public void back()', 'public void gameOnTop()'))
 
     def test_each_run_starts_shown(self):
-        self.assertIn('hidden = false;', body(self.c, 'public static void start(Activity game', 'public static void stop()'))
+        self.assertIn('hidden = false;', body(self.s, 'void begin(', '\n    }\n'))
 
     def test_toggle_hides_like_away_and_brings_the_page_when_nothing_was_there(self):
-        t = body(self.c, 'public static Boolean toggleScreen(Activity game)', '/** Starts the game hold')
-        self.assertIn('shown.hide()', t)            # hidden, not dismissed: the companion comes back with its page
-        self.assertIn('Bridge.present(false)', t)   # held fingers released, as away()
+        t = body(self.c, 'public Boolean toggleScreen()', 'Boolean screenShown()')
+        h = body(self.c, 'private boolean hidePresentation()', '\n    }\n')
+        self.assertIn('hidePresentation();', t)     # unified hide path (shown.hide() + pausePage())
+        self.assertIn('shown.hide()', h)
+        self.assertIn('shown.pausePage()', h)       # stops poll loop and tells Bridge.present(false) via CompanionPage.stop()
         self.assertIn('GameScreen.away()', t)
-        self.assertIn('wanted = GameScreen.PLAYING', t)
-        self.assertIn('if (allowed) place(game);', t)
+        self.assertIn('state.wanted = GameScreen.PLAYING', t)
+        self.assertIn('if (state.allowed) {\n            place();', t)
 
 
 class Gesture(unittest.TestCase):
