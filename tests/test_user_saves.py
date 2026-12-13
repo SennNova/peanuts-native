@@ -95,9 +95,9 @@ class Hooks(unittest.TestCase):
     def test_game_start_finishes_every_users_restore(self):
         """GameActivity, holding the game's lock, finishes a stopped restore of the game's own save and then of each user's, in the same try; another user's that
         cannot be finished is left and noted (UserSaveDirs.recoverUsers catches it), the game's own still stops the start"""
-        src = read('GameActivity.java')
+        src = read('GameSaveSession.java')
         a = src.index('if (SaveStore.recoverLocked(dir))')
-        b = src.index('String users = UserSaveDirs.recoverUsers(dir); if (users != null) saveNote = users;')
+        b = src.index('String users = UserSaveDirs.recoverUsers(dir);')
         dirs = read('UserSaveDirs.java')
         body = dirs[dirs.index('static String recoverUsers(File base) {'):]
         self.assertIn('catch (IOException | RuntimeException e)', body[:body.index('\n    }\n')])

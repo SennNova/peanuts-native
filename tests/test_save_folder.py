@@ -108,10 +108,11 @@ class OutOfReach(unittest.TestCase):
         self.assertIn('if (d.isDirectory()) return null;', between(r, 'static String gameGone(', 'static void copyPart('))
 
     def test_game_start_refuses(self):
-        g = read('GameActivity.java')
-        d = between(g, 'private File saveDir(', 'holdLock(dir);')
-        self.assertIn('String why = AppStorage.saveFolderProblem(this, id); if (why != null) throw new IOException(why + " " + DefaultSaves.NOT_STARTED);', d)
-        self.assertIn('if (chosen == null) DefaultSaves.played(this, id, dir);', g, 'a game that played from the saves folder is remembered')
+        g = read('GameSaveSession.java')
+        d = between(g, 'static File resolveSaveDir(', 'holdLock(dir);')
+        self.assertIn('String why = AppStorage.saveFolderProblem(ctx, id);', d)
+        self.assertIn('throw new IOException(why + " " + DefaultSaves.NOT_STARTED);', d)
+        self.assertIn('if (chosen == null) DefaultSaves.played(ctx, id, dir);', g, 'a game that played from the saves folder is remembered')
 
     def test_turn_off_and_pick_another_refuse(self):
         s = read('DefaultSaves.java')
@@ -186,7 +187,7 @@ class ThirdReview(unittest.TestCase):
     def test_card_title_and_no_private_fallback(self):
         m = read('MainActivity.java')
         self.assertIn('DefaultSaves.unreachable(this, dev.peanuts.PeanutsPrefs.saveDir(this)) != null ? "Saves folder out of reach" : "Game\'s save folder gone"', m)
-        g = read('GameActivity.java')
+        g = read('GameSaveSession.java')
         i = g.index("using the app's private folder")
         self.assertIn('throw new IOException("The save folder " + dir + " in the saves folder cannot be used', g[i - 900:i])
 

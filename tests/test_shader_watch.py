@@ -50,11 +50,9 @@ def body(src, head):
 
 class Wiring(unittest.TestCase):
     def test_one_hook_in_the_game_activity(self):
-        s = read(GAME)
-        self.assertEqual(s.count('dev.peanuts.shaders.HostWatch.env(this, id, env);'), 1)
-        line = [l for l in s.splitlines() if 'HostWatch.env(' in l][0]
-        self.assertIn('// PEANUTS', line)
-        settings = s[s.index('private String settingsEnv('):]
+        s = read(JAVA / 'dev/peanuts/app/GameLaunchEnvBuilder.java')
+        self.assertEqual(s.count('dev.peanuts.shaders.HostWatch.env(a, id, env);'), 1)
+        settings = s[s.index('static SettingsResult buildSettingsEnv('):]
         self.assertLess(settings.index('HostWatch.env('), settings.index('\n    }\n'))
 
     def test_the_backend_registers_and_learns_only_when_on(self):

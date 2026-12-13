@@ -21,7 +21,8 @@ class FrameGenerationPerGame(unittest.TestCase):
 
     def test_every_reader_names_the_game(self):
         game = read('GameActivity.java')
-        self.assertIn('Lsfg.env(this, id, env);', game)
+        env_builder = read('GameLaunchEnvBuilder.java')
+        self.assertIn('Lsfg.env(a, id, env);', env_builder)
         self.assertIn('Lsfg.on(this, id)', game)
         self.assertIn('!Lsfg.on(act, titleId())', game)
         self.assertNotIn('Lsfg.on(this)', game)

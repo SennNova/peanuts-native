@@ -22,7 +22,8 @@ class ElapsedStepEnv(unittest.TestCase):
         self.assertIsNone(re.search(r'"[0-9a-f]{32}"', fn), 'no build ID in the frame step settings')
 
     def test_launcher_passes_it_from_the_profile(self):
-        self.assertIn('if (prof != null && prof.elapsedFrameStep) env.add("DM_FPS_ELAPSED_STEP=1");', ACTIVITY.read_text(encoding='utf-8'))
+        env_builder = REPO / 'app/src/main/java/dev/peanuts/app/GameLaunchEnvBuilder.java'
+        self.assertIn('if (prof != null && prof.elapsedFrameStep) env.add("DM_FPS_ELAPSED_STEP=1");', env_builder.read_text(encoding='utf-8'))
 
     def test_every_profile_with_the_key_has_a_frame_step_build(self):
         found = []
