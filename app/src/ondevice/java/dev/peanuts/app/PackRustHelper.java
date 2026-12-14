@@ -34,7 +34,7 @@ final class PackRustHelper {
 
     private PackRustHelper() {}
 
-    static SplitInput resolveSplitInput(File dump, String upRomfs, String upMain) {
+    static SplitInput resolveSplitInput(File dump, String upRomfs, String upMain) throws IOException {
         boolean hasExtraAddons = false;
         File splitIn = null;
         String splitMode = "auto";
