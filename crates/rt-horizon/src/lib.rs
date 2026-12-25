@@ -12,6 +12,7 @@
 //! - [`fps_rows`]: where a game's profile says a main keeps its frame rate limits (`hle_fpslock.c`).
 //! - [`fs_paths`]: how a guest path is read, the size of a RomFS's file table, and a folder deleted with all
 //!   in it (`hle_fs.c`).
+//! - [`keys`]: the `DM_KEYS` and `DM_CTL` scripted input parser and step order (`hle_hid.c`).
 //! - [`mii`]: the Miis a game sees, and the stand-in for the data their heads are built from (`hle_mii.c`).
 //! - [`pads`]: which player sits on which npad, and what a controller read adds up to (`hle_hid.c`).
 //! - [`swkbd`]: what the software keyboard reads of a game and writes back (`hle_swkbd.c`).
@@ -27,6 +28,7 @@ pub mod eventfd;
 pub mod fps_memory;
 pub mod fps_rows;
 pub mod fs_paths;
+pub mod keys;
 pub mod mii;
 pub mod pads;
 mod rows;
