@@ -10,7 +10,11 @@
 
 #ifdef OLD_COOP_AUTH
 #include "old_coop_auth.h"
+#include "old_coop_ldn.h"
 _Static_assert(sizeof(PnCoopHmac) == sizeof(old_chmac) && sizeof(PnCoopLink) == sizeof(old_link) && offsetof(PnCoopLink, uwin) == offsetof(old_link, uwin), "an old link lies in a new one's place");
+_Static_assert(sizeof(PnCoopCfgParsed) == sizeof(old_coop_cfg_parsed) && offsetof(PnCoopCfgParsed, relay_port) == offsetof(old_coop_cfg_parsed, relay_port), "old_coop_cfg_parsed layout");
+_Static_assert(sizeof(PnCoopLdnNode) == sizeof(old_coop_ldn_node) && offsetof(PnCoopLdnNode, user) == offsetof(old_coop_ldn_node, user), "old_coop_ldn_node layout");
+_Static_assert(sizeof(PnCoopLdnHostInput) == sizeof(old_coop_ldn_host_input) && offsetof(PnCoopLdnHostInput, node_count) == offsetof(old_coop_ldn_host_input, node_count), "old_coop_ldn_host_input layout");
 int32_t cct_eq(const void *a, const void *b, size_t n) { return old_cct_eq(a, b, n); }
 void cwipe(void *p, size_t n) { old_cwipe(p, n); }
 int32_t coop_room_normalize(const char *text, char *out) { return old_coop_room_normalize(text, out); }
@@ -22,6 +26,22 @@ void cauth_link_keys(PnCoopLink *link, const uint8_t *k, const uint8_t *ns, cons
 void cauth_frame_tag(const PnCoopHmac *k, uint64_t seq, const uint8_t *head, const uint8_t *body, size_t n, uint8_t *tag) { old_cauth_frame_tag((const old_chmac *)k, seq, head, body, n, tag); }
 void cauth_udp_tag(const PnCoopHmac *k, const uint8_t *packet, size_t n, uint8_t *tag) { old_cauth_udp_tag((const old_chmac *)k, packet, n, tag); }
 int32_t cauth_replay_ok(uint64_t *max, uint64_t *window, uint64_t seq) { return old_cauth_replay_ok(max, window, seq); }
+int pn_coop_ldn_addr4_class(uint32_t ip) { return old_coop_addr4_class(ip); }
+const char *pn_coop_ldn_addr4_vpn(uint32_t ip) { return old_coop_addr4_vpn(ip); }
+int pn_coop_ldn_addr6_class(const uint8_t *a) { return old_coop_addr6_class(a); }
+int pn_coop_ldn_addr_allowed(int scope, int cls) { return old_coop_addr_allowed(scope, cls); }
+uint64_t pn_coop_ldn_sec_config_hash(const uint8_t *sec) { return old_sec_config_hash(sec); }
+void pn_coop_ldn_node_mac(uint32_t subnet, const uint8_t *uid, int node, uint8_t *out_mac) { old_node_mac(subnet, uid, node, out_mac); }
+void pn_coop_ldn_name(char *out, const uint8_t *p, size_t n) { old_cldn_name(out, p, n); }
+int pn_coop_ldn_parse_uid(const char *s, uint8_t *out) { return old_parse_uid(s, out); }
+int pn_coop_ldn_cfg_parse(PnCoopCfgParsed *out, const char *coop, const char *uid, const char *internet, const char *room, const char *relay, void (*random)(void *, size_t), char *err, size_t errn) {
+    return old_coop_cfg_parse_ex((old_coop_cfg_parsed *)out, coop, uid, internet, room, relay, random, err, errn);
+}
+void pn_coop_ldn_host_rebuild(const PnCoopLdnHostInput *input, uint8_t *out_info) {
+    old_cldn_host_rebuild((const old_coop_ldn_host_input *)input, out_info);
+}
+int pn_coop_ldn_info_sane(uint8_t *info, char *why, size_t wn) { return old_cldn_info_sane(info, why, wn); }
+int pn_coop_ldn_filter_match(const uint8_t *info, const uint8_t *filter, uint64_t lcid) { return old_filter_match(info, filter, lcid); }
 #endif
 
 const char *pn_env_get(const char *name) { (void)name; return NULL; }   // the environment's own node is not made here
